@@ -78,7 +78,10 @@ function isValidFileId(fileId: unknown): fileId is string {
 }
 
 function getRoomPlaylistBytes(room: ServerRoomState): number {
-  return room.playlist.reduce((sum, item) => sum + (Number(item.size) || 0), 0);
+  return room.playlist.reduce(
+    (sum, item) => sum + (item.sourceMode === 'local' ? 0 : Number(item.size) || 0),
+    0
+  );
 }
 
 // In-memory room store
@@ -1934,6 +1937,85 @@ io.on('connection', (socket) => {
     }
   });
 
+  // Host: Add local-only tracks (zero upload / zero server disk usage; synced via local copies on each device)
+  socket.on('host:add_local_tracks', ({ tracks }) => {
+    if (!currentRoomId || !Array.isArray(tracks) || tracks.length === 0) return;
+    const room = rooms.get(currentRoomId);
+    if (!room || room.hostId !== socket.id) return;
+
+    room.lastActivityAt = Date.now();
+    const addedItems: PlaylistItem[] = [];
+    const batch = tracks.slice(0, 50);
+
+    for (const raw of batch) {
+      if (!raw || typeof raw !== 'object') continue;
+      const cleanName =
+        typeof raw.originalName === 'string'
+          ? path.basename(raw.originalName).replace(/[\r\n]+/g, ' ').trim().slice(0, 180)
+          : '';
+      const size = Number(raw.size);
+      if (!cleanName || !Number.isFinite(size) || size <= 0) continue;
+
+      const ext = path.extname(cleanName).toLowerCase();
+      const rawId = typeof raw.id === 'string' ? raw.id.trim() : '';
+      const itemId = isValidFileId(rawId) ? rawId : `loc_${uuidv4().replace(/-/g, '').slice(0, 16)}`;
+      if (room.playlist.some((p) => p.id === itemId)) continue;
+
+      const mimeType =
+        typeof raw.mimeType === 'string' && raw.mimeType.startsWith('video/')
+          ? raw.mimeType.slice(0, 64)
+          : ext === '.webm'
+          ? 'video/webm'
+          : ext === '.ogg' || ext === '.ogv'
+          ? 'video/ogg'
+          : 'video/mp4';
+
+      const fingerprint =
+        typeof raw.fingerprint === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(raw.fingerprint)
+          ? raw.fingerprint
+          : undefined;
+
+      const duration =
+        typeof raw.duration === 'number' && Number.isFinite(raw.duration) && raw.duration > 0
+          ? raw.duration
+          : undefined;
+
+      const item: PlaylistItem = {
+        id: itemId,
+        originalName: cleanName,
+        filename: '',
+        size: Math.floor(size),
+        mimeType,
+        duration,
+        sourceMode: 'local',
+        fingerprint,
+      };
+      room.playlist.push(item);
+      addedItems.push(item);
+    }
+
+    if (addedItems.length === 0) return;
+
+    io.to(currentRoomId).emit('playlist:updated', {
+      playlist: room.playlist,
+      currentTrackIndex: room.currentTrackIndex,
+    });
+
+    const noticeText =
+      addedItems.length === 1
+        ? `📁 Хост добавил локальное видео (без загрузки на сервер): "${addedItems[0].originalName}"`
+        : `📁 Хост добавил локальных видео (без загрузки на сервер): ${addedItems.length} шт.`;
+
+    io.to(currentRoomId).emit('chat:message', {
+      id: uuidv4(),
+      userId: 'system',
+      nickname: 'Система',
+      text: noticeText,
+      timestamp: Date.now(),
+      type: 'system',
+    });
+  });
+
   // Host: Reorder Playlist
   socket.on('host:reorder_playlist', ({ newOrderIds }) => {
     if (!currentRoomId) return;
@@ -1977,11 +2059,13 @@ io.on('connection', (socket) => {
     const [deletedItem] = room.playlist.splice(index, 1);
     room.lastActivityAt = Date.now();
 
-    // Asynchronously delete local file if present (non-blocking on 0.1 vCPU)
-    const roomDir = getRoomStorageDir(currentRoomId);
-    const filePath = path.resolve(roomDir, path.basename(deletedItem.filename));
-    if (filePath.startsWith(roomDir + path.sep)) {
-      await fsPromises.unlink(filePath).catch(() => {});
+    // Asynchronously delete local file if present on server disk (skip for local-only tracks)
+    if (deletedItem.sourceMode !== 'local' && deletedItem.filename) {
+      const roomDir = getRoomStorageDir(currentRoomId);
+      const filePath = path.resolve(roomDir, path.basename(deletedItem.filename));
+      if (filePath.startsWith(roomDir + path.sep)) {
+        await fsPromises.unlink(filePath).catch(() => {});
+      }
     }
 
     // Adjust track index if needed

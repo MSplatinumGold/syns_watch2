@@ -29,7 +29,12 @@ import {
   clearAllSessionMediaCaches,
   registerLocalTrackFile,
   revokeLocalTrackUrl,
+  computeFastFileFingerprint,
+  findBestLocalMatch,
+  isVideoLikeFile,
+  type LocalLibraryFile,
 } from './utils/mediaCache.ts';
+import { formatBytes } from './utils/format.ts';
 import { applyUiTheme, getSavedUiTheme, type UiThemeId } from './utils/themes.ts';
 import type { MechanicsTabId } from './utils/mechanics.ts';
 import {
@@ -63,6 +68,9 @@ export default function App() {
   const [bufferingUsers, setBufferingUsers] = useState<string[]>([]);
   const [roomUploadProgress, setRoomUploadProgress] = useState<RoomUploadProgress | null>(null);
   const [localTrackUrls, setLocalTrackUrls] = useState<Record<string, string>>({});
+  const [localTrackMismatches, setLocalTrackMismatches] = useState<Record<string, string>>({});
+  const [localLibrary, setLocalLibrary] = useState<LocalLibraryFile[]>([]);
+  const [localLibraryLabel, setLocalLibraryLabel] = useState<string | null>(null);
   const [uiTheme, setUiTheme] = useState<UiThemeId>(() => getSavedUiTheme());
   const [ambilightEnabled, setAmbilightEnabled] = useState<boolean>(() => {
     try {
@@ -110,6 +118,12 @@ export default function App() {
   const danmakuLaneExpiryRef = useRef<number[]>([0, 0, 0, 0]);
   const danmakuNextLaneRef = useRef<number>(0);
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const folderInputRef = useRef<HTMLInputElement>(null);
+  const multiFilesInputRef = useRef<HTMLInputElement>(null);
+  const singleTrackFileInputRef = useRef<HTMLInputElement>(null);
+  const pendingTargetTrackIdRef = useRef<string | null>(null);
+  const localTrackUrlsRef = useRef<Record<string, string>>({});
+  localTrackUrlsRef.current = localTrackUrls;
 
   const showAppNotice = useCallback((text: string, type: 'error' | 'info' = 'info') => {
     setAppNotice({ type, text });
@@ -797,6 +811,9 @@ export default function App() {
     clearOverlayTimers();
     clearAllSessionMediaCaches();
     setLocalTrackUrls({});
+    setLocalTrackMismatches({});
+    setLocalLibrary([]);
+    setLocalLibraryLabel(null);
     const currentRId = roomIdRef.current;
     if (currentRId) {
       try {
@@ -897,7 +914,209 @@ export default function App() {
       delete next[fileId];
       return next;
     });
+    setLocalTrackMismatches((prev) => {
+      if (!prev[fileId]) return prev;
+      const next = { ...prev };
+      delete next[fileId];
+      return next;
+    });
   }, []);
+
+  const bindFileToTrack = useCallback(async (track: PlaylistItem, file: File) => {
+    const blobUrl = registerLocalTrackFile(track.id, file, true);
+    setLocalTrackUrls((prev) => ({ ...prev, [track.id]: blobUrl }));
+
+    const fp = await computeFastFileFingerprint(file);
+    let mismatchReason: string | null = null;
+
+    if (track.size > 0 && file.size !== track.size) {
+      mismatchReason = `Размер файла (${formatBytes(file.size)}) отличается от хоста (${formatBytes(track.size)})`;
+    } else if (track.fingerprint && fp !== track.fingerprint) {
+      mismatchReason = 'Содержимое файла отличается от версии хоста — возможен сдвиг тайминга';
+    }
+
+    setLocalTrackMismatches((prev) => {
+      const next = { ...prev };
+      if (mismatchReason) {
+        next[track.id] = mismatchReason;
+      } else {
+        delete next[track.id];
+      }
+      return next;
+    });
+  }, []);
+
+  const ingestLocalLibraryFiles = useCallback(
+    (rawFiles: File[], label?: string) => {
+      const videoFiles = rawFiles.filter(isVideoLikeFile);
+      if (videoFiles.length === 0) {
+        showAppNotice('В выбранных файлах не найдено подходящих видеофайлов.', 'info');
+        return;
+      }
+
+      setLocalLibrary((prev) => {
+        const byKey = new Map<string, LocalLibraryFile>();
+        for (const item of prev) {
+          byKey.set(`${item.name}__${item.size}`, item);
+        }
+        for (const file of videoFiles) {
+          const relPath = (file as File & { webkitRelativePath?: string }).webkitRelativePath || undefined;
+          byKey.set(`${file.name}__${file.size}`, {
+            file,
+            name: file.name,
+            size: file.size,
+            relativePath: relPath,
+          });
+        }
+        return Array.from(byKey.values());
+      });
+
+      if (label) {
+        setLocalLibraryLabel(label);
+      } else {
+        setLocalLibraryLabel(`Выбрано файлов: ${videoFiles.length}`);
+      }
+    },
+    [showAppNotice]
+  );
+
+  // Automatically match room playlist items against user's chosen folder/files
+  useEffect(() => {
+    const playlist = roomState?.playlist;
+    if (!playlist || playlist.length === 0 || localLibrary.length === 0) return;
+
+    let cancelled = false;
+
+    const runAutoMatch = async () => {
+      const updatesUrls: Record<string, string> = {};
+      const updatesMismatches: Record<string, string> = {};
+      const clearMismatches: string[] = [];
+      let newlyBoundCount = 0;
+
+      for (const track of playlist) {
+        if (localTrackUrlsRef.current[track.id]) continue;
+
+        const match = findBestLocalMatch(track, localLibrary);
+        if (!match) continue;
+
+        if (!match.entry.fingerprint && match.entry.size === track.size && track.fingerprint) {
+          match.entry.fingerprint = await computeFastFileFingerprint(match.entry.file);
+        }
+        if (cancelled) return;
+
+        const blobUrl = registerLocalTrackFile(track.id, match.entry.file, true);
+        updatesUrls[track.id] = blobUrl;
+        newlyBoundCount++;
+
+        if (!match.exactMatch || match.entry.size !== track.size) {
+          updatesMismatches[track.id] = `Размер (${formatBytes(match.entry.size)}) отличается от хоста (${formatBytes(track.size)})`;
+        } else if (track.fingerprint && match.entry.fingerprint && track.fingerprint !== match.entry.fingerprint) {
+          updatesMismatches[track.id] = 'Версия файла отличается от копии хоста';
+        } else {
+          clearMismatches.push(track.id);
+        }
+      }
+
+      if (cancelled || newlyBoundCount === 0) return;
+
+      setLocalTrackUrls((prev) => ({ ...prev, ...updatesUrls }));
+      setLocalTrackMismatches((prev) => {
+        const next = { ...prev, ...updatesMismatches };
+        for (const id of clearMismatches) delete next[id];
+        return next;
+      });
+      showAppNotice(`Автоматически подключено локальных файлов: ${newlyBoundCount}`, 'info');
+    };
+
+    runAutoMatch();
+    return () => {
+      cancelled = true;
+    };
+  }, [roomState?.playlist, localLibrary, showAppNotice]);
+
+  const handlePickLocalFolder = useCallback(async () => {
+    const win = window as unknown as {
+      showDirectoryPicker?: (opts?: { mode?: 'read' | 'readwrite' }) => Promise<any>;
+    };
+
+    if (typeof win.showDirectoryPicker === 'function') {
+      try {
+        const dirHandle = await win.showDirectoryPicker({ mode: 'read' });
+        const collected: File[] = [];
+
+        const readDirRecursive = async (handle: any, depth: number) => {
+          if (depth > 2 || collected.length >= 300) return;
+          for await (const entry of handle.values()) {
+            if (collected.length >= 300) break;
+            if (entry.kind === 'file') {
+              const f: File = await entry.getFile();
+              if (isVideoLikeFile(f)) collected.push(f);
+            } else if (entry.kind === 'directory' && depth < 2) {
+              await readDirRecursive(entry, depth + 1);
+            }
+          }
+        };
+
+        await readDirRecursive(dirHandle, 0);
+        ingestLocalLibraryFiles(collected, `Папка «${dirHandle.name}»`);
+        return;
+      } catch (err) {
+        if ((err as Error)?.name === 'AbortError') return;
+        // Fallback to <input webkitdirectory> if File System Access API is blocked in iframe/browser
+      }
+    }
+
+    if (folderInputRef.current) {
+      folderInputRef.current.click();
+    } else {
+      multiFilesInputRef.current?.click();
+    }
+  }, [ingestLocalLibraryFiles]);
+
+  const handlePickLocalFiles = useCallback(() => {
+    multiFilesInputRef.current?.click();
+  }, []);
+
+  const handlePickLocalFileForTrack = useCallback((trackId: string) => {
+    pendingTargetTrackIdRef.current = trackId;
+    singleTrackFileInputRef.current?.click();
+  }, []);
+
+  const handleAddLocalTracks = useCallback(
+    async (filesInput: FileList | File[]) => {
+      const files = Array.from(filesInput).filter((f) => f.size > 0);
+      if (files.length === 0) return;
+
+      const prepared: Array<{
+        id: string;
+        originalName: string;
+        size: number;
+        mimeType: string;
+        fingerprint: string;
+      }> = [];
+
+      const newUrls: Record<string, string> = {};
+
+      for (const file of files.slice(0, 50)) {
+        const id = `loc_${Math.random().toString(36).slice(2, 10)}_${Date.now().toString(36)}`;
+        const fp = await computeFastFileFingerprint(file);
+        const blobUrl = registerLocalTrackFile(id, file, true);
+        newUrls[id] = blobUrl;
+        prepared.push({
+          id,
+          originalName: file.name,
+          size: file.size,
+          mimeType: file.type || 'video/mp4',
+          fingerprint: fp,
+        });
+      }
+
+      setLocalTrackUrls((prev) => ({ ...prev, ...newUrls }));
+      ingestLocalLibraryFiles(files);
+      socketRef.current?.emit('host:add_local_tracks', { tracks: prepared });
+    },
+    [ingestLocalLibraryFiles]
+  );
 
   const handleDeleteTrack = useCallback((fileId: string) => {
     handleRevokeLocalTrack(fileId);
@@ -1162,8 +1381,15 @@ export default function App() {
           hostToken={hostToken}
           socketId={socketId}
           localTrackUrls={localTrackUrls}
+          localTrackMismatches={localTrackMismatches}
+          localLibraryLabel={localLibraryLabel}
+          localLibraryCount={localLibrary.length}
           onRegisterLocalTrack={handleRegisterLocalTrack}
           onRevokeLocalTrack={handleRevokeLocalTrack}
+          onAddLocalTracks={handleAddLocalTracks}
+          onPickLocalFolder={handlePickLocalFolder}
+          onPickLocalFiles={handlePickLocalFiles}
+          onPickLocalFileForTrack={handlePickLocalFileForTrack}
           onChangeTrack={handleChangeTrack}
           onReorder={handleReorderPlaylist}
           onDeleteTrack={handleDeleteTrack}
@@ -1253,6 +1479,7 @@ export default function App() {
             isHost={isHost}
             clockOffsetMs={clockOffsetMs}
             localFileUrl={currentTrack ? localTrackUrls[currentTrack.id] : undefined}
+            localFileMismatch={currentTrack ? localTrackMismatches[currentTrack.id] : undefined}
             playbackState={
               roomState?.playbackState || {
                 isPlaying: false,
@@ -1278,6 +1505,11 @@ export default function App() {
             onTrackEnded={handleTrackEnded}
             onProgressReport={handleProgressReport}
             onTriggerUpload={() => setActiveTab('playlist')}
+            onPickLocalFileForCurrentTrack={
+              currentTrack ? () => handlePickLocalFileForTrack(currentTrack.id) : undefined
+            }
+            onPickLocalFolder={handlePickLocalFolder}
+            onPickLocalFiles={handlePickLocalFiles}
             onToggleTheater={isPortraitMode ? undefined : () => setIsTheaterMode((prev) => !prev)}
             onStartReadyCheck={handleStartReadyCheck}
             onCancelReadyCheck={handleCancelReadyCheck}
@@ -1370,6 +1602,57 @@ export default function App() {
       <SpeedtestModal
         isOpen={showSpeedtest}
         onClose={() => setShowSpeedtest(false)}
+      />
+
+      {/* Hidden inputs for cross-browser local folder / multi-file / single-track binding */}
+      <input
+        ref={folderInputRef}
+        type="file"
+        multiple
+        {...({ webkitdirectory: '' } as React.InputHTMLAttributes<HTMLInputElement>)}
+        onChange={(e) => {
+          if (e.target.files && e.target.files.length > 0) {
+            const firstRel = (e.target.files[0] as File & { webkitRelativePath?: string }).webkitRelativePath;
+            const folderName = firstRel?.split('/')[0];
+            ingestLocalLibraryFiles(
+              Array.from(e.target.files),
+              folderName ? `Папка «${folderName}»` : undefined
+            );
+          }
+          if (folderInputRef.current) folderInputRef.current.value = '';
+        }}
+        className="hidden"
+      />
+      <input
+        ref={multiFilesInputRef}
+        type="file"
+        multiple
+        accept="video/*,.mp4,.webm,.ogg,.mov,.mkv,.avi"
+        onChange={(e) => {
+          if (e.target.files && e.target.files.length > 0) {
+            ingestLocalLibraryFiles(Array.from(e.target.files));
+          }
+          if (multiFilesInputRef.current) multiFilesInputRef.current.value = '';
+        }}
+        className="hidden"
+      />
+      <input
+        ref={singleTrackFileInputRef}
+        type="file"
+        accept="video/*,.mp4,.webm,.ogg,.mov,.mkv,.avi"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          const targetId = pendingTargetTrackIdRef.current;
+          pendingTargetTrackIdRef.current = null;
+          if (file && targetId) {
+            const targetTrack = roomState?.playlist.find((p) => p.id === targetId);
+            if (targetTrack) {
+              void bindFileToTrack(targetTrack, file);
+            }
+          }
+          if (singleTrackFileInputRef.current) singleTrackFileInputRef.current.value = '';
+        }}
+        className="hidden"
       />
     </div>
   );

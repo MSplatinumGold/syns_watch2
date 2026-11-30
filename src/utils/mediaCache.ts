@@ -6,15 +6,20 @@ const mediaBlobUrlMap = new Map<string, string>();
 const remoteCacheKeysOrder: string[] = [];
 const inFlightImageFetches = new Map<string, Promise<string | null>>();
 
-// Local video files selected by the host: trackId -> Blob URL
+// Local video files selected by any participant: trackId -> Blob URL
 const localTrackUrlMap = new Map<string, string>();
 
 /**
- * Registers a locally selected video File for zero-traffic playback on the host device.
+ * Registers or replaces a locally selected video File for zero-traffic playback.
  */
-export function registerLocalTrackFile(trackId: string, file: File): string {
+export function registerLocalTrackFile(trackId: string, file: File, replace = false): string {
   const existing = localTrackUrlMap.get(trackId);
-  if (existing) return existing;
+  if (existing && !replace) return existing;
+  if (existing && replace) {
+    try {
+      URL.revokeObjectURL(existing);
+    } catch {}
+  }
   const blobUrl = URL.createObjectURL(file);
   localTrackUrlMap.set(trackId, blobUrl);
   return blobUrl;
@@ -31,6 +36,114 @@ export function revokeLocalTrackUrl(trackId: string): void {
     URL.revokeObjectURL(url);
     localTrackUrlMap.delete(trackId);
   }
+}
+
+export interface LocalLibraryFile {
+  file: File;
+  name: string;
+  size: number;
+  relativePath?: string;
+  fingerprint?: string;
+}
+
+/**
+ * Computes a fast partial fingerprint using file size + 32 KB samples from start, middle, and end.
+ * Reads at most 96 KB regardless of file size (takes < 3ms even for 4 GB videos).
+ */
+export async function computeFastFileFingerprint(file: File): Promise<string> {
+  const SAMPLE_BYTES = 32 * 1024;
+  const size = file.size;
+
+  const offsets: Array<[number, number]> = [];
+  if (size <= SAMPLE_BYTES * 3) {
+    offsets.push([0, size]);
+  } else {
+    const mid = Math.max(0, Math.floor(size / 2 - SAMPLE_BYTES / 2));
+    offsets.push([0, SAMPLE_BYTES]);
+    offsets.push([mid, mid + SAMPLE_BYTES]);
+    offsets.push([Math.max(0, size - SAMPLE_BYTES), size]);
+  }
+
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+
+  try {
+    for (const [start, end] of offsets) {
+      const buf = await file.slice(start, end).arrayBuffer();
+      const view = new Uint8Array(buf);
+      for (let i = 0; i < view.length; i++) {
+        const b = view[i];
+        h1 ^= b;
+        h1 = Math.imul(h1, 0x01000193) >>> 0;
+        h2 ^= b ^ (i & 0xff);
+        h2 = Math.imul(h2, 0x85ebca6b) >>> 0;
+      }
+    }
+  } catch {
+    return `${size}`;
+  }
+
+  return `${size}_${h1.toString(16).padStart(8, '0')}${h2.toString(16).padStart(8, '0')}`;
+}
+
+export function normalizeVideoFileName(name: string): string {
+  return name
+    .toLowerCase()
+    .replace(/\.[^.]+$/, '')
+    .replace(/[\s._\-()[\]]+/g, ' ')
+    .trim();
+}
+
+export function isVideoLikeFile(file: File): boolean {
+  if (file.type && file.type.startsWith('video/')) return true;
+  const ext = file.name.split('.').pop()?.toLowerCase() || '';
+  return ['mp4', 'mkv', 'webm', 'ogg', 'ogv', 'mov', 'avi', 'm4v', 'wmv', 'ts'].includes(ext);
+}
+
+/**
+ * Matches a PlaylistItem against a user's local file library (folder or multi-select).
+ * Prioritizes exact size/fingerprint match so renamed copies (e.g. from Telegram) still auto-match.
+ */
+export function findBestLocalMatch(
+  track: { originalName: string; size: number; fingerprint?: string },
+  library: LocalLibraryFile[]
+): { entry: LocalLibraryFile; exactMatch: boolean } | null {
+  if (library.length === 0) return null;
+
+  const targetNorm = normalizeVideoFileName(track.originalName);
+
+  // 1. Exact fingerprint match
+  if (track.fingerprint) {
+    const byFp = library.find((e) => e.fingerprint && e.fingerprint === track.fingerprint);
+    if (byFp) return { entry: byFp, exactMatch: true };
+  }
+
+  // 2. Exact byte size + normalized filename
+  const bySizeAndName = library.find(
+    (e) => e.size === track.size && normalizeVideoFileName(e.name) === targetNorm
+  );
+  if (bySizeAndName) return { entry: bySizeAndName, exactMatch: true };
+
+  // 3. Exact byte size (handles renamed files like Telegram video_xxx.mp4)
+  const sameSize = library.filter((e) => e.size === track.size);
+  if (sameSize.length === 1) {
+    return { entry: sameSize[0], exactMatch: true };
+  }
+  if (sameSize.length > 1) {
+    const partialName = sameSize.find((e) => {
+      const n = normalizeVideoFileName(e.name);
+      return n.includes(targetNorm) || targetNorm.includes(n);
+    });
+    return { entry: partialName || sameSize[0], exactMatch: true };
+  }
+
+  // 4. Fallback: exact normalized name when size differs (user gets a mismatch warning)
+  if (targetNorm.length >= 3) {
+    const byName = library.find((e) => normalizeVideoFileName(e.name) === targetNorm);
+    if (byName) return { entry: byName, exactMatch: false };
+  }
+
+  return null;
 }
 
 /**

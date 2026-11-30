@@ -16,11 +16,22 @@ export interface User {
 export interface PlaylistItem {
   id: string;          // UUID
   originalName: string;
-  filename: string;    // Имя на диске сервера
+  filename: string;    // Имя на диске сервера (пусто для local-only)
   size: number;
   mimeType: string;
   duration?: number;
   url?: string;
+  sourceMode?: 'server' | 'local';
+  fingerprint?: string;
+}
+
+export interface LocalTrackInput {
+  id?: string;
+  originalName: string;
+  size: number;
+  mimeType: string;
+  duration?: number;
+  fingerprint?: string;
 }
 
 export interface RoomPlaybackState {
@@ -132,6 +143,7 @@ export interface ClientToServerEvents {
   'host:seek': (payload: { targetTime: number }) => void;
   'host:force_play': () => void;
   'host:change_track': (payload: { trackIndex: number }) => void;
+  'host:add_local_tracks': (payload: { tracks: LocalTrackInput[] }) => void;
   'host:reorder_playlist': (payload: { newOrderIds: string[] }) => void;
   'host:delete_track': (payload: { fileId: string }) => void;
   'host:transfer_host': (payload: { newHostUserId: string }) => void;

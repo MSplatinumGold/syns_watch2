@@ -11,6 +11,9 @@ import {
   CheckCircle2,
   RotateCcw,
   X,
+  HardDrive,
+  FolderOpen,
+  Files,
 } from 'lucide-react';
 import type { PlaylistItem } from '../types/watchparty.ts';
 import { formatBytes } from '../utils/format.ts';
@@ -58,8 +61,15 @@ interface PlaylistPanelProps {
   hostToken: string;
   socketId: string;
   localTrackUrls?: Record<string, string>;
+  localTrackMismatches?: Record<string, string>;
+  localLibraryLabel?: string | null;
+  localLibraryCount?: number;
   onRegisterLocalTrack?: (fileId: string, file: File) => void;
   onRevokeLocalTrack?: (fileId: string) => void;
+  onAddLocalTracks?: (files: FileList | File[]) => void;
+  onPickLocalFolder?: () => void;
+  onPickLocalFiles?: () => void;
+  onPickLocalFileForTrack?: (trackId: string) => void;
   onChangeTrack: (index: number) => void;
   onReorder: (newOrderIds: string[]) => void;
   onDeleteTrack: (fileId: string) => void;
@@ -80,8 +90,15 @@ export const PlaylistPanel: React.FC<PlaylistPanelProps> = ({
   hostToken,
   socketId,
   localTrackUrls,
+  localTrackMismatches,
+  localLibraryLabel,
+  localLibraryCount = 0,
   onRegisterLocalTrack,
   onRevokeLocalTrack,
+  onAddLocalTracks,
+  onPickLocalFolder,
+  onPickLocalFiles,
+  onPickLocalFileForTrack,
   onChangeTrack,
   onReorder,
   onDeleteTrack,
@@ -89,6 +106,7 @@ export const PlaylistPanel: React.FC<PlaylistPanelProps> = ({
   onClearUploadProgress,
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const localAddInputRef = useRef<HTMLInputElement>(null);
   const activeXhrsRef = useRef<Set<XMLHttpRequest>>(new Set());
   const chunkLoadedMapRef = useRef<Map<number, number>>(new Map());
   const completedChunksSetRef = useRef<Set<number>>(new Set());
@@ -578,10 +596,21 @@ export const PlaylistPanel: React.FC<PlaylistPanelProps> = ({
                 ? '2 потока'
                 : '4 потока'}
             </button>
+            {onAddLocalTracks && (
+              <button
+                type="button"
+                onClick={() => localAddInputRef.current?.click()}
+                className="px-2 py-1 bg-sky-600/20 hover:bg-sky-600/35 text-sky-200 border border-sky-500/40 rounded-lg text-xs font-semibold flex items-center gap-1 transition cursor-pointer"
+                title="Добавить видео БЕЗ загрузки на сервер (у каждого участника должна быть своя копия файла)"
+              >
+                <HardDrive className="w-3.5 h-3.5 text-sky-400" />
+                <span className="hidden sm:inline">Локально</span>
+              </button>
+            )}
             <button
               onClick={() => fileInputRef.current?.click()}
               className="px-2.5 py-1 bg-rose-600 hover:bg-rose-500 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 transition shadow cursor-pointer"
-              title={upload ? 'Добавить еще файлы в очередь загрузки' : 'Загрузить один или несколько видеофайлов'}
+              title={upload ? 'Добавить еще файлы в очередь загрузки' : 'Загрузить один или несколько видеофайлов на сервер'}
             >
               <UploadCloud className="w-3.5 h-3.5" />
               <span>{upload ? 'Добавить' : 'Загрузить'}</span>
@@ -598,6 +627,71 @@ export const PlaylistPanel: React.FC<PlaylistPanelProps> = ({
         onChange={(e) => handleFiles(e.target.files)}
         className="hidden"
       />
+
+      <input
+        ref={localAddInputRef}
+        type="file"
+        multiple
+        accept="video/*,.mp4,.webm,.ogg,.mov,.mkv,.avi"
+        onChange={(e) => {
+          if (e.target.files && e.target.files.length > 0) {
+            onAddLocalTracks?.(e.target.files);
+          }
+          if (localAddInputRef.current) localAddInputRef.current.value = '';
+        }}
+        className="hidden"
+      />
+
+      {/* Local Copy Auto-Match Bar (shown when room uses local tracks or user selected a folder) */}
+      {(playlist.some((t) => t.sourceMode === 'local') || localLibraryCount > 0) && (
+        <div className="px-3 py-2 bg-sky-950/25 border-b border-sky-500/20 flex items-center justify-between gap-2 flex-wrap">
+          <div className="min-w-0">
+            <div className="text-[11px] font-semibold text-sky-200 flex items-center gap-1.5">
+              <HardDrive className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+              <span className="truncate">
+                {(() => {
+                  const localTracks = playlist.filter((t) => t.sourceMode === 'local');
+                  if (localTracks.length > 0) {
+                    const readyCount = localTracks.filter((t) => Boolean(localTrackUrls?.[t.id])).length;
+                    return `Копии с диска: ${readyCount}/${localTracks.length}`;
+                  }
+                  return localLibraryLabel || `Выбрано файлов: ${localLibraryCount}`;
+                })()}
+              </span>
+            </div>
+            {localLibraryLabel && (
+              <p className="text-[10px] text-sky-300/75 truncate">
+                {localLibraryLabel} ({localLibraryCount} видео)
+              </p>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            {onPickLocalFolder && (
+              <button
+                type="button"
+                onClick={onPickLocalFolder}
+                className="px-2 py-1 rounded-lg bg-neutral-900 hover:bg-neutral-800 border border-neutral-700 text-[11px] font-medium text-neutral-200 flex items-center gap-1 transition cursor-pointer"
+                title="Указать папку с заранее скачанными сериями — файлы подхватятся автоматически"
+              >
+                <FolderOpen className="w-3 h-3 text-sky-400" />
+                <span>Папка</span>
+              </button>
+            )}
+            {onPickLocalFiles && (
+              <button
+                type="button"
+                onClick={onPickLocalFiles}
+                className="px-2 py-1 rounded-lg bg-neutral-900 hover:bg-neutral-800 border border-neutral-700 text-[11px] font-medium text-neutral-200 flex items-center gap-1 transition cursor-pointer"
+                title="Выбрать сразу несколько файлов с устройства"
+              >
+                <Files className="w-3 h-3 text-amber-400" />
+                <span>Файлы</span>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Codec Warning Banner */}
       {codecWarning && (
@@ -747,14 +841,27 @@ export const PlaylistPanel: React.FC<PlaylistPanelProps> = ({
                   onClick={() => fileInputRef.current?.click()}
                   className="w-full py-2 px-3 bg-rose-600 hover:bg-rose-500 text-white rounded-xl text-xs font-semibold flex items-center justify-center gap-2 transition shadow cursor-pointer"
                 >
-                  <UploadCloud className="w-4 h-4" /> Выбрать локальный файл
+                  <UploadCloud className="w-4 h-4" /> Загрузить на сервер
                 </button>
+                {onAddLocalTracks && (
+                  <button
+                    type="button"
+                    onClick={() => localAddInputRef.current?.click()}
+                    className="w-full py-2 px-3 bg-sky-600/20 hover:bg-sky-600/30 text-sky-200 border border-sky-500/40 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 transition cursor-pointer"
+                    title="Если у всех друзей уже есть копия файла — 0 МБ загрузки на сервер"
+                  >
+                    <HardDrive className="w-4 h-4 text-sky-400" /> Добавить локально (0 МБ трафика)
+                  </button>
+                )}
               </div>
             )}
           </div>
         ) : (
           playlist.map((item, index) => {
             const isPlayingThis = index === currentTrackIndex;
+            const isLocalOnlyTrack = item.sourceMode === 'local';
+            const hasLocalBound = Boolean(localTrackUrls?.[item.id]);
+            const mismatchMsg = localTrackMismatches?.[item.id];
 
             return (
               <div
@@ -795,17 +902,45 @@ export const PlaylistPanel: React.FC<PlaylistPanelProps> = ({
                     >
                       {item.originalName}
                     </p>
-                    <div className="flex items-center gap-1.5 mt-0.5">
+                    <div className="flex items-center flex-wrap gap-1.5 mt-0.5">
                       <p className="text-[10px] text-neutral-500 font-mono tabular-nums">
                         {formatBytes(item.size)}
                       </p>
-                      {localTrackUrls?.[item.id] && (
+                      {isLocalOnlyTrack && (
+                        <span
+                          className="text-[9px] px-1.5 py-0.2 rounded bg-sky-500/15 border border-sky-500/30 text-sky-300 font-medium"
+                          title="Трек без загрузки на сервер: каждый воспроизводит свою копию с диска"
+                        >
+                          Без сервера
+                        </span>
+                      )}
+                      {hasLocalBound && !mismatchMsg && (
                         <span
                           className="text-[9px] px-1.5 py-0.2 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 font-medium"
                           title="Воспроизводится с вашего устройства без скачивания с сервера"
                         >
-                          Локально
+                          {isLocalOnlyTrack ? 'Готов локально' : 'Локально'}
                         </span>
+                      )}
+                      {hasLocalBound && mismatchMsg && (
+                        <button
+                          type="button"
+                          onClick={() => onPickLocalFileForTrack?.(item.id)}
+                          className="text-[9px] px-1.5 py-0.2 rounded bg-amber-500/15 border border-amber-500/40 text-amber-300 font-medium hover:bg-amber-500/25 transition cursor-pointer"
+                          title={`${mismatchMsg} (нажмите, чтобы выбрать другой файл)`}
+                        >
+                          ⚠️ Другая версия
+                        </button>
+                      )}
+                      {isLocalOnlyTrack && !hasLocalBound && onPickLocalFileForTrack && (
+                        <button
+                          type="button"
+                          onClick={() => onPickLocalFileForTrack(item.id)}
+                          className="text-[9px] px-1.5 py-0.2 rounded bg-rose-500/20 hover:bg-rose-500/35 border border-rose-500/40 text-rose-200 font-semibold transition cursor-pointer"
+                          title="Укажите этот видеофайл на вашем устройстве"
+                        >
+                          Выбрать файл
+                        </button>
                       )}
                     </div>
                   </div>

@@ -19,6 +19,9 @@ import {
   PanelRightOpen,
   Check,
   X,
+  FolderOpen,
+  HardDrive,
+  AlertTriangle,
 } from 'lucide-react';
 import type {
   PlaylistItem,
@@ -28,7 +31,7 @@ import type {
   ReadyCheckState,
   User,
 } from '../types/watchparty.ts';
-import { formatTime, parseTime } from '../utils/format.ts';
+import { formatTime, parseTime, formatBytes } from '../utils/format.ts';
 import { DanmakuOverlay, FloatingEmojisOverlay } from './DanmakuOverlay.tsx';
 
 interface VideoPlayerProps {
@@ -44,6 +47,7 @@ interface VideoPlayerProps {
   ambilightEnabled?: boolean;
   clockOffsetMs?: number;
   localFileUrl?: string;
+  localFileMismatch?: string;
   readyCheck?: ReadyCheckState | null;
   users?: Record<string, User>;
   currentUserId?: string;
@@ -56,6 +60,9 @@ interface VideoPlayerProps {
   onTrackEnded: () => void;
   onProgressReport?: (currentTime: number) => void;
   onTriggerUpload?: () => void;
+  onPickLocalFileForCurrentTrack?: () => void;
+  onPickLocalFolder?: () => void;
+  onPickLocalFiles?: () => void;
   onToggleTheater?: () => void;
   onStartReadyCheck?: () => void;
   onCancelReadyCheck?: () => void;
@@ -75,6 +82,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   ambilightEnabled = true,
   clockOffsetMs = 0,
   localFileUrl,
+  localFileMismatch,
   readyCheck = null,
   users = {},
   currentUserId = '',
@@ -87,6 +95,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   onTrackEnded,
   onProgressReport,
   onTriggerUpload,
+  onPickLocalFileForCurrentTrack,
+  onPickLocalFolder,
+  onPickLocalFiles,
   onToggleTheater,
   onStartReadyCheck,
   onCancelReadyCheck,
@@ -327,6 +338,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     setScrubbingTime(null);
     setHasPlaybackStarted(false);
     setAutoplayBlocked(false);
+    setVideoError(null);
     lastReportedSecondRef.current = -1;
     syncAnchorRef.current = {
       currentTime: 0,
@@ -336,6 +348,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       videoRef.current.currentTime = 0;
     }
   }, [currentTrack?.id, currentTrackIndex, getServerNow]);
+
+  useEffect(() => {
+    setVideoError(null);
+  }, [videoSourceUrl]);
 
   // Monitor native browser video buffer without any phantom network requests
   useEffect(() => {
@@ -879,7 +895,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               }
         }
       >
-      {/* Video Element or Empty State */}
+      {/* Video Element, Local File Prompt, or Empty State */}
       {videoSourceUrl ? (
         <video
           ref={videoRef}
@@ -903,6 +919,54 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             );
           }}
         />
+      ) : currentTrack?.sourceMode === 'local' ? (
+        <div className="flex flex-col items-center justify-center p-3 sm:p-6 md:p-8 text-center max-w-lg z-20">
+          <div className="w-10 h-10 sm:w-14 sm:h-14 rounded-2xl bg-sky-500/15 border border-sky-500/30 flex items-center justify-center text-sky-400 shadow-xl mb-2 sm:mb-3.5">
+            <HardDrive className="w-5 h-5 sm:w-7 sm:h-7" />
+          </div>
+          <h3 className="text-xs sm:text-lg font-bold text-white tracking-tight">
+            Локальный просмотр (без загрузки на сервер)
+          </h3>
+          <p className="text-[11px] sm:text-xs text-neutral-300 mt-1 max-w-md truncate font-mono">
+            {currentTrack.originalName} • {formatBytes(currentTrack.size)}
+          </p>
+          <p className="hidden sm:block text-xs text-neutral-400 mt-1.5 mb-4 max-w-md leading-relaxed">
+            Выберите заранее скачанную копию этого видео или укажите папку с сериями — плеер сам сопоставит файлы и сразу синхронизируется с комнатой.
+          </p>
+
+          <div className="mt-2.5 sm:mt-0 flex flex-wrap items-center justify-center gap-2">
+            {onPickLocalFileForCurrentTrack && (
+              <button
+                type="button"
+                onClick={onPickLocalFileForCurrentTrack}
+                className="px-3 py-1.5 sm:px-4 sm:py-2 bg-rose-600 hover:bg-rose-500 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 shadow-lg shadow-rose-600/30 transition active:scale-95 cursor-pointer"
+              >
+                <Film className="w-3.5 h-3.5" />
+                <span>Выбрать этот файл</span>
+              </button>
+            )}
+            {onPickLocalFolder && (
+              <button
+                type="button"
+                onClick={onPickLocalFolder}
+                className="px-3 py-1.5 sm:px-3.5 sm:py-2 bg-neutral-800 hover:bg-neutral-700 text-neutral-100 rounded-xl text-xs font-semibold flex items-center gap-1.5 border border-neutral-700 transition cursor-pointer"
+              >
+                <FolderOpen className="w-3.5 h-3.5 text-sky-400" />
+                <span>Указать папку</span>
+              </button>
+            )}
+            {onPickLocalFiles && (
+              <button
+                type="button"
+                onClick={onPickLocalFiles}
+                className="px-3 py-1.5 sm:px-3.5 sm:py-2 bg-neutral-900 hover:bg-neutral-800 text-neutral-300 hover:text-white rounded-xl text-xs font-medium border border-neutral-800 transition cursor-pointer"
+                title="Выбрать сразу несколько файлов (удобно на телефоне)"
+              >
+                <span>Несколько файлов</span>
+              </button>
+            )}
+          </div>
+        </div>
       ) : (
         <div className="flex flex-col items-center justify-center p-2 sm:p-6 md:p-10 text-center max-w-xl">
           <div className="w-8 h-8 sm:w-14 sm:h-14 md:w-16 md:h-16 rounded-2xl sm:rounded-3xl bg-neutral-900 border border-neutral-800 flex items-center justify-center text-rose-500 shadow-xl mb-1 sm:mb-4">
@@ -913,7 +977,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           </h3>
           <p className="hidden sm:block text-xs sm:text-sm text-neutral-400 mt-1.5 mb-5 max-w-md">
             {isHost
-              ? 'Загрузите видеофайл с устройства, чтобы начать совместный просмотр'
+              ? 'Загрузите видео на сервер или добавьте локальные файлы для просмотра по заранее скачанным копиям'
               : 'Ожидание, пока хост запустит видеофайл или добавит фильм в плейлист...'}
           </p>
 
@@ -924,9 +988,26 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                 className="px-3 py-1.5 sm:px-4 sm:py-2.5 bg-rose-600 hover:bg-rose-500 text-white rounded-xl text-xs md:text-sm font-semibold flex items-center gap-1.5 sm:gap-2 shadow-lg shadow-rose-600/30 transition transform active:scale-95 cursor-pointer"
               >
                 <UploadCloud className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-                <span>Выбрать видеофайл</span>
+                <span>Перейти в плейлист</span>
               </button>
             </div>
+          )}
+        </div>
+      )}
+
+      {/* Local file version mismatch warning */}
+      {videoSourceUrl && localFileMismatch && (
+        <div className="absolute bottom-14 sm:bottom-16 left-3 sm:left-4 z-20 max-w-sm bg-amber-950/90 border border-amber-500/40 text-amber-200 px-3 py-1.5 rounded-xl text-[11px] flex items-center gap-2 shadow-xl backdrop-blur-md">
+          <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+          <span className="truncate">{localFileMismatch}</span>
+          {onPickLocalFileForCurrentTrack && (
+            <button
+              type="button"
+              onClick={onPickLocalFileForCurrentTrack}
+              className="underline text-amber-100 hover:text-white shrink-0 cursor-pointer"
+            >
+              Заменить
+            </button>
           )}
         </div>
       )}
