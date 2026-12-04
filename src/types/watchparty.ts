@@ -13,17 +13,18 @@ export interface User {
   isSpeaking?: boolean;
   localReadyTrackIds?: string[];
   localMismatchTrackIds?: string[];
+  p2pSeedTrackIds?: string[];
 }
 
 export interface PlaylistItem {
   id: string;          // UUID
   originalName: string;
-  filename: string;    // Имя на диске сервера (пусто для local-only)
+  filename: string;    // Имя на диске сервера (пусто для local-only / p2p)
   size: number;
   mimeType: string;
   duration?: number;
   url?: string;
-  sourceMode?: 'server' | 'local';
+  sourceMode?: 'server' | 'local' | 'p2p';
   fingerprint?: string;
 }
 
@@ -34,6 +35,25 @@ export interface LocalTrackInput {
   mimeType: string;
   duration?: number;
   fingerprint?: string;
+}
+
+export interface DrawPointInput {
+  x: number;
+  y: number;
+}
+
+export interface DrawStrokePacket {
+  strokeId: string;
+  userId: string;
+  nickname: string;
+  color: string;
+  points: DrawPointInput[];
+}
+
+export interface P2PSignalPayload {
+  type: 'offer' | 'answer' | 'ice-candidate';
+  sdp?: RTCSessionDescriptionInit;
+  candidate?: RTCIceCandidateInit;
 }
 
 export interface RoomPlaybackState {
@@ -145,7 +165,7 @@ export interface ClientToServerEvents {
   'host:seek': (payload: { targetTime: number }) => void;
   'host:force_play': () => void;
   'host:change_track': (payload: { trackIndex: number }) => void;
-  'host:add_local_tracks': (payload: { tracks: LocalTrackInput[] }) => void;
+  'host:add_local_tracks': (payload: { tracks: LocalTrackInput[]; mode?: 'local' | 'p2p' }) => void;
   'host:reorder_playlist': (payload: { newOrderIds: string[] }) => void;
   'host:delete_track': (payload: { fileId: string }) => void;
   'host:transfer_host': (payload: { newHostUserId: string }) => void;
@@ -165,6 +185,9 @@ export interface ClientToServerEvents {
   'client:buffering_end': () => void;
   'client:progress': (payload: { currentTime: number }) => void;
   'client:local_ready_state': (payload: { readyTrackIds: string[]; mismatchTrackIds?: string[] }) => void;
+  'client:p2p_seed_state': (payload: { seedTrackIds: string[] }) => void;
+  'p2p:signal': (payload: P2PSignalPayload & { targetUserId: string }) => void;
+  'draw:points': (payload: { strokeId: string; color: string; points: DrawPointInput[] }) => void;
   'host:close_room': () => void;
   'chat:send': (payload: { text: string; replyTo?: ChatReplyRef; stickerId?: string }) => void;
   'chat:edit': (payload: { messageId: string; text: string }) => void;
@@ -193,6 +216,9 @@ export interface ServerToClientEvents {
     readyTrackIds: string[];
     mismatchTrackIds: string[];
   }) => void;
+  'room:user_p2p_state': (payload: { userId: string; seedTrackIds: string[] }) => void;
+  'p2p:signal': (payload: P2PSignalPayload & { fromUserId: string }) => void;
+  'draw:points': (payload: DrawStrokePacket) => void;
   'room:host_changed': (payload: { hostId: string }) => void;
   'sync:time_pong': (payload: { clientSentAt: number; serverTime: number }) => void;
   'sync:play': (payload: { currentTime: number; serverTimestamp: number }) => void;

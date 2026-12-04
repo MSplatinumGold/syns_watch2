@@ -14,8 +14,12 @@ import {
   HardDrive,
   FolderOpen,
   Files,
+  Share2,
+  Download,
+  Pause,
 } from 'lucide-react';
 import type { PlaylistItem, User } from '../types/watchparty.ts';
+import type { P2PDownloadState } from '../hooks/useP2PFileSwarm.ts';
 import { formatBytes } from '../utils/format.ts';
 
 const CHUNK_SIZE = 6 * 1024 * 1024; // 6 MB chunks: cuts high-ping (300+ ms RTT) HTTP turnaround pauses 3x while staying proxy-friendly
@@ -65,9 +69,15 @@ interface PlaylistPanelProps {
   localTrackMismatches?: Record<string, string>;
   localLibraryLabel?: string | null;
   localLibraryCount?: number;
+  p2pDownloads?: Record<string, P2PDownloadState>;
   onRegisterLocalTrack?: (fileId: string, file: File) => void;
   onRevokeLocalTrack?: (fileId: string) => void;
   onAddLocalTracks?: (files: FileList | File[]) => void;
+  onAddP2PTracks?: (files: FileList | File[]) => void;
+  onStartP2PDownload?: (track: PlaylistItem) => void;
+  onTogglePauseP2PDownload?: (trackId: string) => void;
+  onCancelP2PDownload?: (trackId: string) => void;
+  onSaveP2PFile?: (trackId: string) => void;
   onPickLocalFolder?: () => void;
   onPickLocalFiles?: () => void;
   onPickLocalFileForTrack?: (trackId: string) => void;
@@ -95,9 +105,15 @@ export const PlaylistPanel: React.FC<PlaylistPanelProps> = ({
   localTrackMismatches,
   localLibraryLabel,
   localLibraryCount = 0,
+  p2pDownloads = {},
   onRegisterLocalTrack,
   onRevokeLocalTrack,
   onAddLocalTracks,
+  onAddP2PTracks,
+  onStartP2PDownload,
+  onTogglePauseP2PDownload,
+  onCancelP2PDownload,
+  onSaveP2PFile,
   onPickLocalFolder,
   onPickLocalFiles,
   onPickLocalFileForTrack,
@@ -109,6 +125,7 @@ export const PlaylistPanel: React.FC<PlaylistPanelProps> = ({
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const localAddInputRef = useRef<HTMLInputElement>(null);
+  const p2pAddInputRef = useRef<HTMLInputElement>(null);
   const activeXhrsRef = useRef<Set<XMLHttpRequest>>(new Set());
   const chunkLoadedMapRef = useRef<Map<number, number>>(new Map());
   const completedChunksSetRef = useRef<Set<number>>(new Set());
@@ -598,6 +615,17 @@ export const PlaylistPanel: React.FC<PlaylistPanelProps> = ({
                 ? '2 потока'
                 : '4 потока'}
             </button>
+            {onAddP2PTracks && (
+              <button
+                type="button"
+                onClick={() => p2pAddInputRef.current?.click()}
+                className="px-2 py-1 bg-emerald-600/20 hover:bg-emerald-600/35 text-emerald-200 border border-emerald-500/40 rounded-lg text-xs font-semibold flex items-center gap-1 transition cursor-pointer"
+                title="Раздать видео напрямую друзьям (P2P-сеть без нагрузки на сервер)"
+              >
+                <Share2 className="w-3.5 h-3.5 text-emerald-400" />
+                <span className="hidden sm:inline">P2P</span>
+              </button>
+            )}
             {onAddLocalTracks && (
               <button
                 type="button"
@@ -640,6 +668,20 @@ export const PlaylistPanel: React.FC<PlaylistPanelProps> = ({
             onAddLocalTracks?.(e.target.files);
           }
           if (localAddInputRef.current) localAddInputRef.current.value = '';
+        }}
+        className="hidden"
+      />
+
+      <input
+        ref={p2pAddInputRef}
+        type="file"
+        multiple
+        accept="video/*,.mp4,.webm,.ogg,.mov,.mkv,.avi"
+        onChange={(e) => {
+          if (e.target.files && e.target.files.length > 0) {
+            onAddP2PTracks?.(e.target.files);
+          }
+          if (p2pAddInputRef.current) p2pAddInputRef.current.value = '';
         }}
         className="hidden"
       />
@@ -845,6 +887,16 @@ export const PlaylistPanel: React.FC<PlaylistPanelProps> = ({
                 >
                   <UploadCloud className="w-4 h-4" /> Загрузить на сервер
                 </button>
+                {onAddP2PTracks && (
+                  <button
+                    type="button"
+                    onClick={() => p2pAddInputRef.current?.click()}
+                    className="w-full py-2 px-3 bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-200 border border-emerald-500/40 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 transition cursor-pointer"
+                    title="Прямая передача между браузерами (P2P-рой без нагрузки на сервер)"
+                  >
+                    <Share2 className="w-4 h-4 text-emerald-400" /> Раздать по P2P (без сервера)
+                  </button>
+                )}
                 {onAddLocalTracks && (
                   <button
                     type="button"
@@ -862,18 +914,24 @@ export const PlaylistPanel: React.FC<PlaylistPanelProps> = ({
           playlist.map((item, index) => {
             const isPlayingThis = index === currentTrackIndex;
             const isLocalOnlyTrack = item.sourceMode === 'local';
+            const isP2PTrack = item.sourceMode === 'p2p';
+            const isPeerZeroServer = isLocalOnlyTrack || isP2PTrack;
             const hasLocalBound = Boolean(localTrackUrls?.[item.id]);
             const mismatchMsg = localTrackMismatches?.[item.id];
+            const p2pDl = p2pDownloads[item.id];
             const userList = Object.values(users);
             const totalUsers = userList.length;
-            const readyUsers = isLocalOnlyTrack
+            const p2pSeeders = userList.filter(
+              (u) => u.id !== socketId && Boolean(u.p2pSeedTrackIds?.includes(item.id))
+            ).length;
+            const readyUsers = isPeerZeroServer
               ? userList.filter((u) =>
                   u.id === socketId
                     ? hasLocalBound
                     : Boolean(u.localReadyTrackIds?.includes(item.id))
                 ).length
               : 0;
-            const missingNicks = isLocalOnlyTrack
+            const missingNicks = isPeerZeroServer
               ? userList
                   .filter((u) =>
                     u.id === socketId
@@ -926,6 +984,14 @@ export const PlaylistPanel: React.FC<PlaylistPanelProps> = ({
                       <p className="text-[10px] text-neutral-500 font-mono tabular-nums">
                         {formatBytes(item.size)}
                       </p>
+                      {isP2PTrack && (
+                        <span
+                          className="text-[9px] px-1.5 py-0.2 rounded bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 font-medium"
+                          title="Прямая P2P-раздача между браузерами участников (0 МБ на сервере)"
+                        >
+                          P2P-рой
+                        </span>
+                      )}
                       {isLocalOnlyTrack && (
                         <span
                           className="text-[9px] px-1.5 py-0.2 rounded bg-sky-500/15 border border-sky-500/30 text-sky-300 font-medium"
@@ -939,8 +1005,19 @@ export const PlaylistPanel: React.FC<PlaylistPanelProps> = ({
                           className="text-[9px] px-1.5 py-0.2 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 font-medium"
                           title="Воспроизводится с вашего устройства без скачивания с сервера"
                         >
-                          {isLocalOnlyTrack ? 'Готов локально' : 'Локально'}
+                          {isPeerZeroServer ? 'Готов локально' : 'Локально'}
                         </span>
+                      )}
+                      {hasLocalBound && isP2PTrack && onSaveP2PFile && (
+                        <button
+                          type="button"
+                          onClick={() => onSaveP2PFile(item.id)}
+                          className="text-[9px] px-1.5 py-0.2 rounded bg-neutral-800 hover:bg-neutral-700 border border-neutral-700 text-neutral-200 font-medium inline-flex items-center gap-0.5 transition cursor-pointer"
+                          title="Сохранить копию видео на устройство"
+                        >
+                          <Download className="w-2.5 h-2.5" />
+                          <span>Сохранить</span>
+                        </button>
                       )}
                       {hasLocalBound && mismatchMsg && (
                         <button
@@ -952,7 +1029,7 @@ export const PlaylistPanel: React.FC<PlaylistPanelProps> = ({
                           ⚠️ Другая версия
                         </button>
                       )}
-                      {isLocalOnlyTrack && totalUsers > 0 && (
+                      {isPeerZeroServer && totalUsers > 0 && (
                         <span
                           className={`text-[9px] px-1.5 py-0.2 rounded border font-mono tabular-nums font-semibold ${
                             readyUsers === totalUsers
@@ -961,14 +1038,25 @@ export const PlaylistPanel: React.FC<PlaylistPanelProps> = ({
                           }`}
                           title={
                             readyUsers === totalUsers
-                              ? 'Файл выбран у всех участников комнаты'
-                              : `Ожидание выбора файла: ${missingNicks.join(', ')}`
+                              ? 'Файл готов у всех участников комнаты'
+                              : `Ожидание файла: ${missingNicks.join(', ')}`
                           }
                         >
                           У людей: {readyUsers}/{totalUsers}
                         </span>
                       )}
-                      {isLocalOnlyTrack && !hasLocalBound && onPickLocalFileForTrack && (
+                      {isPeerZeroServer && !hasLocalBound && !p2pDl && onStartP2PDownload && (isP2PTrack || p2pSeeders > 0) && (
+                        <button
+                          type="button"
+                          onClick={() => onStartP2PDownload(item)}
+                          className="text-[9px] px-1.5 py-0.2 rounded bg-emerald-600/25 hover:bg-emerald-600/40 border border-emerald-500/45 text-emerald-200 font-semibold inline-flex items-center gap-0.5 transition cursor-pointer"
+                          title="Скачать видео напрямую у участников по P2P"
+                        >
+                          <Download className="w-2.5 h-2.5" />
+                          <span>P2P {p2pSeeders > 0 ? `(${p2pSeeders})` : ''}</span>
+                        </button>
+                      )}
+                      {isPeerZeroServer && !hasLocalBound && onPickLocalFileForTrack && (
                         <button
                           type="button"
                           onClick={() => onPickLocalFileForTrack(item.id)}
@@ -979,6 +1067,62 @@ export const PlaylistPanel: React.FC<PlaylistPanelProps> = ({
                         </button>
                       )}
                     </div>
+
+                    {/* Inline P2P Download Progress Bar */}
+                    {p2pDl && !hasLocalBound && (
+                      <div className="mt-1.5 space-y-1 bg-neutral-950/70 border border-neutral-800 rounded-lg p-1.5">
+                        <div className="flex items-center justify-between text-[10px] font-mono tabular-nums text-emerald-300">
+                          <span>
+                            P2P {p2pDl.status === 'paused' ? 'пауза' : `${p2pDl.activePeers} пир.`} •{' '}
+                            {p2pDl.totalBytes > 0
+                              ? Math.min(100, Math.round((p2pDl.downloadedBytes / p2pDl.totalBytes) * 100))
+                              : 0}
+                            %
+                          </span>
+                          <div className="flex items-center gap-1">
+                            {p2pDl.speedBps > 0 && (
+                              <span className="text-neutral-400">{formatBytes(p2pDl.speedBps)}/с</span>
+                            )}
+                            {onTogglePauseP2PDownload && (
+                              <button
+                                type="button"
+                                onClick={() => onTogglePauseP2PDownload(item.id)}
+                                className="p-0.5 rounded hover:bg-neutral-800 text-neutral-300 cursor-pointer"
+                                title={p2pDl.status === 'paused' ? 'Продолжить' : 'Пауза'}
+                              >
+                                {p2pDl.status === 'paused' ? (
+                                  <Play className="w-2.5 h-2.5" />
+                                ) : (
+                                  <Pause className="w-2.5 h-2.5" />
+                                )}
+                              </button>
+                            )}
+                            {onCancelP2PDownload && (
+                              <button
+                                type="button"
+                                onClick={() => onCancelP2PDownload(item.id)}
+                                className="p-0.5 rounded hover:bg-rose-950 text-rose-400 cursor-pointer"
+                                title="Отменить P2P скачивание"
+                              >
+                                <X className="w-2.5 h-2.5" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                        <div className="w-full h-1 bg-neutral-800 rounded-full overflow-hidden">
+                          <div
+                            className="h-full bg-emerald-500 transition-all duration-150"
+                            style={{
+                              width: `${
+                                p2pDl.totalBytes > 0
+                                  ? Math.min(100, (p2pDl.downloadedBytes / p2pDl.totalBytes) * 100)
+                                  : 0
+                              }%`,
+                            }}
+                          />
+                        </div>
+                      </div>
+                    )}
                   </div>
                 </div>
 

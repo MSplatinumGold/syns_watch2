@@ -70,7 +70,8 @@ export const ParticipantsPanel: React.FC<ParticipantsPanelProps> = ({
   const [editingPrefixUserId, setEditingPrefixUserId] = useState<string | null>(null);
   const [prefixInput, setPrefixInput] = useState('');
   const userList = Object.values(users);
-  const isCurrentTrackLocal = currentTrack?.sourceMode === 'local';
+  const isCurrentTrackLocal =
+    currentTrack?.sourceMode === 'local' || currentTrack?.sourceMode === 'p2p';
   const currentLocalId = currentTrack?.id || '';
 
   const getUserLocalIds = (user: User) => {

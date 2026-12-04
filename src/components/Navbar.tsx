@@ -20,6 +20,7 @@ import {
   BookOpen,
   ChevronRight,
   Gauge,
+  Pencil,
 } from 'lucide-react';
 import { copyToClipboard } from '../utils/format.ts';
 import { APP_VERSION, CHANGELOG } from '../utils/changelog.ts';
@@ -56,6 +57,10 @@ interface NavbarProps {
   onChangeUiTheme?: (theme: UiThemeId) => void;
   ambilightEnabled?: boolean;
   onToggleAmbilight?: (enabled: boolean) => void;
+  videoDrawEnabled?: boolean;
+  onToggleVideoDraw?: (enabled: boolean) => void;
+  videoDrawColor?: string;
+  onChangeVideoDrawColor?: (color: string) => void;
   onOpenMechanics?: (tab?: MechanicsTabId) => void;
   onOpenSpeedtest?: () => void;
 }
@@ -89,6 +94,10 @@ export const Navbar: React.FC<NavbarProps> = ({
   onChangeUiTheme,
   ambilightEnabled = true,
   onToggleAmbilight,
+  videoDrawEnabled = false,
+  onToggleVideoDraw,
+  videoDrawColor = '#f43f5e',
+  onChangeVideoDrawColor,
   onOpenMechanics,
   onOpenSpeedtest,
 }) => {
@@ -408,6 +417,73 @@ export const Navbar: React.FC<NavbarProps> = ({
                   >
                     <span className="w-4 h-4 rounded-full bg-white shadow-sm block" />
                   </button>
+                </div>
+              )}
+
+              {/* Video Drawing Mode Toggle & Color Picker (off by default) */}
+              {onToggleVideoDraw && (
+                <div className="pt-2.5 border-t border-neutral-800 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Pencil className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                      <div className="min-w-0">
+                        <div className="text-[11px] font-medium text-neutral-200 leading-tight">
+                          Рисование на видео
+                        </div>
+                        <div className="text-[10px] text-neutral-500 leading-tight mt-0.5">
+                          След виден всем и тает через 5 сек
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={videoDrawEnabled}
+                      onClick={() => onToggleVideoDraw(!videoDrawEnabled)}
+                      className={`w-9 h-5 rounded-full transition-colors p-0.5 shrink-0 cursor-pointer flex items-center ${
+                        videoDrawEnabled ? 'bg-rose-600 justify-end' : 'bg-neutral-800 border border-neutral-700 justify-start'
+                      }`}
+                      title={videoDrawEnabled ? 'Выключить рисование на видео' : 'Включить рисование на видео'}
+                    >
+                      <span className="w-4 h-4 rounded-full bg-white shadow-sm block" />
+                    </button>
+                  </div>
+
+                  {onChangeVideoDrawColor && (
+                    <div className="flex items-center justify-between gap-1.5 pl-5">
+                      <span className="text-[10px] text-neutral-400">Цвет кисти:</span>
+                      <div className="flex items-center gap-1.5">
+                        {['#f43f5e', '#facc15', '#34d399', '#38bdf8', '#a78bfa', '#ffffff'].map((hex) => {
+                          const selected = videoDrawColor.toLowerCase() === hex;
+                          return (
+                            <button
+                              key={hex}
+                              type="button"
+                              onClick={() => onChangeVideoDrawColor(hex)}
+                              className={`w-4 h-4 rounded-full border transition cursor-pointer ${
+                                selected
+                                  ? 'ring-2 ring-white ring-offset-1 ring-offset-neutral-900 border-white scale-110'
+                                  : 'border-white/25 hover:scale-110'
+                              }`}
+                              style={{ backgroundColor: hex }}
+                              title={`Цвет ${hex}`}
+                            />
+                          );
+                        })}
+                        <label
+                          className="w-4 h-4 rounded-full border border-neutral-600 overflow-hidden cursor-pointer flex items-center justify-center bg-gradient-to-tr from-rose-500 via-amber-400 to-sky-400"
+                          title="Выбрать произвольный цвет"
+                        >
+                          <input
+                            type="color"
+                            value={videoDrawColor}
+                            onChange={(e) => onChangeVideoDrawColor(e.target.value)}
+                            className="opacity-0 w-0 h-0 absolute"
+                          />
+                        </label>
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
 

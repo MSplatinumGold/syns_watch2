@@ -16,7 +16,10 @@ import type {
   RoomUploadProgress,
   ClientToServerEvents,
   ServerToClientEvents,
+  DrawPointInput,
+  DrawStrokePacket,
 } from './types/watchparty.ts';
+import { useP2PFileSwarm } from './hooks/useP2PFileSwarm.ts';
 import { Navbar } from './components/Navbar.tsx';
 import { VideoPlayer } from './components/VideoPlayer.tsx';
 import { ChatPanel } from './components/ChatPanel.tsx';
@@ -80,6 +83,15 @@ export default function App() {
       return true;
     }
   });
+  const [videoDrawEnabled, setVideoDrawEnabled] = useState<boolean>(false);
+  const [videoDrawColor, setVideoDrawColor] = useState<string>(() => {
+    try {
+      const saved = localStorage.getItem('watchparty_draw_color');
+      return saved && /^#[0-9a-fA-F]{6}$/.test(saved) ? saved : '#f43f5e';
+    } catch {
+      return '#f43f5e';
+    }
+  });
   const [mechanicsModal, setMechanicsModal] = useState<{ open: boolean; tab: MechanicsTabId }>({
     open: false,
     tab: 'player',
@@ -125,6 +137,8 @@ export default function App() {
   const localTrackUrlsRef = useRef<Record<string, string>>({});
   localTrackUrlsRef.current = localTrackUrls;
   const lastEmittedLocalStateRef = useRef<string>('');
+  const autoStartedP2PIdsRef = useRef<Set<string>>(new Set());
+  const drawSubscribersRef = useRef<Set<(packet: DrawStrokePacket) => void>>(new Set());
 
   const showAppNotice = useCallback((text: string, type: 'error' | 'info' = 'info') => {
     setAppNotice({ type, text });
@@ -188,6 +202,71 @@ export default function App() {
       localStorage.setItem('watchparty_ambilight', String(ambilightEnabled));
     } catch {}
   }, [ambilightEnabled]);
+
+  // Persist video drawing brush color
+  useEffect(() => {
+    try {
+      localStorage.setItem('watchparty_draw_color', videoDrawColor);
+    } catch {}
+  }, [videoDrawColor]);
+
+  const handleP2PTrackCompleted = useCallback(
+    (track: PlaylistItem, file: File) => {
+      const blobUrl = registerLocalTrackFile(track.id, file, true);
+      setLocalTrackUrls((prev) => ({ ...prev, [track.id]: blobUrl }));
+      setLocalTrackMismatches((prev) => {
+        if (!prev[track.id]) return prev;
+        const next = { ...prev };
+        delete next[track.id];
+        return next;
+      });
+      showAppNotice(`P2P-загрузка завершена: «${track.originalName}»`, 'info');
+    },
+    [showAppNotice]
+  );
+
+  const {
+    downloads: p2pDownloads,
+    registerSourceFile: registerP2PSourceFile,
+    unregisterSourceFile: unregisterP2PSourceFile,
+    startDownload: startP2PDownload,
+    togglePauseDownload: togglePauseP2PDownload,
+    cancelDownload: cancelP2PDownload,
+    getSourceFile: getP2PSourceFile,
+    resetAll: resetP2PSwarm,
+  } = useP2PFileSwarm({
+    socketRef,
+    isConnected,
+    socketId,
+    users: roomState?.users || {},
+    playlist: roomState?.playlist || [],
+    onTrackCompleted: handleP2PTrackCompleted,
+  });
+
+  // Auto-join P2P swarm download for the active P2P track if not yet on disk
+  const activePlaylistTrack = roomState?.playlist?.[roomState?.currentTrackIndex ?? 0];
+  useEffect(() => {
+    if (!isConnected || !activePlaylistTrack || activePlaylistTrack.sourceMode !== 'p2p') return;
+    if (localTrackUrls[activePlaylistTrack.id]) return;
+    if (p2pDownloads[activePlaylistTrack.id]) return;
+    if (autoStartedP2PIdsRef.current.has(activePlaylistTrack.id)) return;
+
+    const hasSeeder = Object.values(roomState?.users || {}).some(
+      (u) => u.id !== socketId && u.p2pSeedTrackIds?.includes(activePlaylistTrack.id)
+    );
+    if (hasSeeder) {
+      autoStartedP2PIdsRef.current.add(activePlaylistTrack.id);
+      startP2PDownload(activePlaylistTrack);
+    }
+  }, [
+    isConnected,
+    activePlaylistTrack,
+    localTrackUrls,
+    p2pDownloads,
+    roomState?.users,
+    socketId,
+    startP2PDownload,
+  ]);
 
   // Ensure session Blob URLs are released when App unmounts
   useEffect(() => {
@@ -481,6 +560,28 @@ export default function App() {
           },
         };
       });
+    });
+
+    // User P2P seeding availability updated
+    socket.on('room:user_p2p_state', ({ userId, seedTrackIds }) => {
+      setRoomState((prev) => {
+        if (!prev || !prev.users[userId]) return prev;
+        return {
+          ...prev,
+          users: {
+            ...prev.users,
+            [userId]: {
+              ...prev.users[userId],
+              p2pSeedTrackIds: seedTrackIds,
+            },
+          },
+        };
+      });
+    });
+
+    // Collaborative video drawing strokes (forwarded directly to canvas refs without React re-renders)
+    socket.on('draw:points', (packet) => {
+      drawSubscribersRef.current.forEach((cb) => cb(packet));
     });
 
     // Host changed
@@ -835,6 +936,8 @@ export default function App() {
     setLocalLibrary([]);
     setLocalLibraryLabel(null);
     lastEmittedLocalStateRef.current = '';
+    autoStartedP2PIdsRef.current.clear();
+    resetP2PSwarm();
     const currentRId = roomIdRef.current;
     if (currentRId) {
       try {
@@ -922,50 +1025,62 @@ export default function App() {
     socketRef.current?.emit('host:reorder_playlist', { newOrderIds });
   }, []);
 
-  const handleRegisterLocalTrack = useCallback((fileId: string, file: File) => {
-    const blobUrl = registerLocalTrackFile(fileId, file);
-    setLocalTrackUrls((prev) => ({ ...prev, [fileId]: blobUrl }));
-  }, []);
+  const handleRegisterLocalTrack = useCallback(
+    (fileId: string, file: File) => {
+      const blobUrl = registerLocalTrackFile(fileId, file);
+      setLocalTrackUrls((prev) => ({ ...prev, [fileId]: blobUrl }));
+      registerP2PSourceFile(fileId, file);
+    },
+    [registerP2PSourceFile]
+  );
 
-  const handleRevokeLocalTrack = useCallback((fileId: string) => {
-    revokeLocalTrackUrl(fileId);
-    setLocalTrackUrls((prev) => {
-      if (!prev[fileId]) return prev;
-      const next = { ...prev };
-      delete next[fileId];
-      return next;
-    });
-    setLocalTrackMismatches((prev) => {
-      if (!prev[fileId]) return prev;
-      const next = { ...prev };
-      delete next[fileId];
-      return next;
-    });
-  }, []);
+  const handleRevokeLocalTrack = useCallback(
+    (fileId: string) => {
+      revokeLocalTrackUrl(fileId);
+      unregisterP2PSourceFile(fileId);
+      setLocalTrackUrls((prev) => {
+        if (!prev[fileId]) return prev;
+        const next = { ...prev };
+        delete next[fileId];
+        return next;
+      });
+      setLocalTrackMismatches((prev) => {
+        if (!prev[fileId]) return prev;
+        const next = { ...prev };
+        delete next[fileId];
+        return next;
+      });
+    },
+    [unregisterP2PSourceFile]
+  );
 
-  const bindFileToTrack = useCallback(async (track: PlaylistItem, file: File) => {
-    const blobUrl = registerLocalTrackFile(track.id, file, true);
-    setLocalTrackUrls((prev) => ({ ...prev, [track.id]: blobUrl }));
+  const bindFileToTrack = useCallback(
+    async (track: PlaylistItem, file: File) => {
+      const blobUrl = registerLocalTrackFile(track.id, file, true);
+      setLocalTrackUrls((prev) => ({ ...prev, [track.id]: blobUrl }));
+      registerP2PSourceFile(track.id, file);
 
-    const fp = await computeFastFileFingerprint(file);
-    let mismatchReason: string | null = null;
+      const fp = await computeFastFileFingerprint(file);
+      let mismatchReason: string | null = null;
 
-    if (track.size > 0 && file.size !== track.size) {
-      mismatchReason = `Размер файла (${formatBytes(file.size)}) отличается от хоста (${formatBytes(track.size)})`;
-    } else if (track.fingerprint && fp !== track.fingerprint) {
-      mismatchReason = 'Содержимое файла отличается от версии хоста — возможен сдвиг тайминга';
-    }
-
-    setLocalTrackMismatches((prev) => {
-      const next = { ...prev };
-      if (mismatchReason) {
-        next[track.id] = mismatchReason;
-      } else {
-        delete next[track.id];
+      if (track.size > 0 && file.size !== track.size) {
+        mismatchReason = `Размер файла (${formatBytes(file.size)}) отличается от хоста (${formatBytes(track.size)})`;
+      } else if (track.fingerprint && fp !== track.fingerprint) {
+        mismatchReason = 'Содержимое файла отличается от версии хоста — возможен сдвиг тайминга';
       }
-      return next;
-    });
-  }, []);
+
+      setLocalTrackMismatches((prev) => {
+        const next = { ...prev };
+        if (mismatchReason) {
+          next[track.id] = mismatchReason;
+        } else {
+          delete next[track.id];
+        }
+        return next;
+      });
+    },
+    [registerP2PSourceFile]
+  );
 
   const ingestLocalLibraryFiles = useCallback(
     (rawFiles: File[], label?: string) => {
@@ -1027,6 +1142,7 @@ export default function App() {
 
         const blobUrl = registerLocalTrackFile(track.id, match.entry.file, true);
         updatesUrls[track.id] = blobUrl;
+        registerP2PSourceFile(track.id, match.entry.file);
         newlyBoundCount++;
 
         if (!match.exactMatch || match.entry.size !== track.size) {
@@ -1053,7 +1169,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [roomState?.playlist, localLibrary, showAppNotice]);
+  }, [roomState?.playlist, localLibrary, showAppNotice, registerP2PSourceFile]);
 
   // Broadcast local file readiness state to room participants (deduplicated to minimize socket traffic)
   useEffect(() => {
@@ -1126,8 +1242,8 @@ export default function App() {
     singleTrackFileInputRef.current?.click();
   }, []);
 
-  const handleAddLocalTracks = useCallback(
-    async (filesInput: FileList | File[]) => {
+  const addZeroServerTracks = useCallback(
+    async (filesInput: FileList | File[], mode: 'local' | 'p2p') => {
       const files = Array.from(filesInput).filter((f) => f.size > 0);
       if (files.length === 0) return;
 
@@ -1140,12 +1256,14 @@ export default function App() {
       }> = [];
 
       const newUrls: Record<string, string> = {};
+      const prefix = mode === 'p2p' ? 'p2p_' : 'loc_';
 
       for (const file of files.slice(0, 50)) {
-        const id = `loc_${Math.random().toString(36).slice(2, 10)}_${Date.now().toString(36)}`;
+        const id = `${prefix}${Math.random().toString(36).slice(2, 10)}_${Date.now().toString(36)}`;
         const fp = await computeFastFileFingerprint(file);
         const blobUrl = registerLocalTrackFile(id, file, true);
         newUrls[id] = blobUrl;
+        registerP2PSourceFile(id, file);
         prepared.push({
           id,
           originalName: file.name,
@@ -1157,9 +1275,52 @@ export default function App() {
 
       setLocalTrackUrls((prev) => ({ ...prev, ...newUrls }));
       ingestLocalLibraryFiles(files);
-      socketRef.current?.emit('host:add_local_tracks', { tracks: prepared });
+      socketRef.current?.emit('host:add_local_tracks', { tracks: prepared, mode });
     },
-    [ingestLocalLibraryFiles]
+    [ingestLocalLibraryFiles, registerP2PSourceFile]
+  );
+
+  const handleAddLocalTracks = useCallback(
+    (filesInput: FileList | File[]) => addZeroServerTracks(filesInput, 'local'),
+    [addZeroServerTracks]
+  );
+
+  const handleAddP2PTracks = useCallback(
+    (filesInput: FileList | File[]) => addZeroServerTracks(filesInput, 'p2p'),
+    [addZeroServerTracks]
+  );
+
+  const handleSaveP2PFile = useCallback(
+    (trackId: string) => {
+      const file = getP2PSourceFile(trackId);
+      if (!file) return;
+      const url = URL.createObjectURL(file);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = file.name;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+    },
+    [getP2PSourceFile]
+  );
+
+  const handleEmitDrawPoints = useCallback(
+    (payload: { strokeId: string; color: string; points: DrawPointInput[] }) => {
+      socketRef.current?.emit('draw:points', payload);
+    },
+    []
+  );
+
+  const subscribeRemoteDraw = useCallback(
+    (cb: (packet: DrawStrokePacket) => void) => {
+      drawSubscribersRef.current.add(cb);
+      return () => {
+        drawSubscribersRef.current.delete(cb);
+      };
+    },
+    []
   );
 
   const handleDeleteTrack = useCallback((fileId: string) => {
@@ -1429,9 +1590,21 @@ export default function App() {
           localTrackMismatches={localTrackMismatches}
           localLibraryLabel={localLibraryLabel}
           localLibraryCount={localLibrary.length}
+          p2pDownloads={p2pDownloads}
           onRegisterLocalTrack={handleRegisterLocalTrack}
           onRevokeLocalTrack={handleRevokeLocalTrack}
           onAddLocalTracks={handleAddLocalTracks}
+          onAddP2PTracks={handleAddP2PTracks}
+          onStartP2PDownload={(track) => {
+            autoStartedP2PIdsRef.current.add(track.id);
+            startP2PDownload(track);
+          }}
+          onTogglePauseP2PDownload={togglePauseP2PDownload}
+          onCancelP2PDownload={(trackId) => {
+            autoStartedP2PIdsRef.current.add(trackId);
+            cancelP2PDownload(trackId);
+          }}
+          onSaveP2PFile={handleSaveP2PFile}
           onPickLocalFolder={handlePickLocalFolder}
           onPickLocalFiles={handlePickLocalFiles}
           onPickLocalFileForTrack={handlePickLocalFileForTrack}
@@ -1452,7 +1625,9 @@ export default function App() {
           roomId={roomId}
           hostCurrentTime={roomState?.playbackState.currentTime || 0}
           currentTrack={currentTrack}
-          localTracks={(roomState?.playlist || []).filter((t) => t.sourceMode === 'local')}
+          localTracks={(roomState?.playlist || []).filter(
+            (t) => t.sourceMode === 'local' || t.sourceMode === 'p2p'
+          )}
           localTrackUrls={localTrackUrls}
           localTrackMismatches={localTrackMismatches}
           onTransferHost={handleTransferHost}
@@ -1482,6 +1657,10 @@ export default function App() {
         onChangeUiTheme={setUiTheme}
         ambilightEnabled={ambilightEnabled}
         onToggleAmbilight={setAmbilightEnabled}
+        videoDrawEnabled={videoDrawEnabled}
+        onToggleVideoDraw={setVideoDrawEnabled}
+        videoDrawColor={videoDrawColor}
+        onChangeVideoDrawColor={setVideoDrawColor}
         onChangeNickname={handleChangeNickname}
         onLeaveRoom={handleLeaveRoom}
         onCloseRoom={handleCloseRoom}
@@ -1529,6 +1708,14 @@ export default function App() {
             clockOffsetMs={clockOffsetMs}
             localFileUrl={currentTrack ? localTrackUrls[currentTrack.id] : undefined}
             localFileMismatch={currentTrack ? localTrackMismatches[currentTrack.id] : undefined}
+            p2pDownload={currentTrack ? p2pDownloads[currentTrack.id] : undefined}
+            p2pSeedersCount={
+              currentTrack
+                ? Object.values(roomState?.users || {}).filter(
+                    (u) => u.id !== socketId && Boolean(u.p2pSeedTrackIds?.includes(currentTrack.id))
+                  ).length
+                : 0
+            }
             playbackState={
               roomState?.playbackState || {
                 isPlaying: false,
@@ -1542,6 +1729,8 @@ export default function App() {
             floatingEmojis={floatingEmojis}
             isTheaterMode={isPortraitMode ? undefined : isTheaterMode}
             ambilightEnabled={ambilightEnabled}
+            videoDrawEnabled={videoDrawEnabled}
+            videoDrawColor={videoDrawColor}
             readyCheck={roomState?.readyCheck || null}
             users={roomState?.users || {}}
             currentUserId={socketId}
@@ -1559,6 +1748,28 @@ export default function App() {
             }
             onPickLocalFolder={handlePickLocalFolder}
             onPickLocalFiles={handlePickLocalFiles}
+            onStartP2PDownload={
+              currentTrack
+                ? () => {
+                    autoStartedP2PIdsRef.current.add(currentTrack.id);
+                    startP2PDownload(currentTrack);
+                  }
+                : undefined
+            }
+            onTogglePauseP2PDownload={
+              currentTrack ? () => togglePauseP2PDownload(currentTrack.id) : undefined
+            }
+            onCancelP2PDownload={
+              currentTrack
+                ? () => {
+                    autoStartedP2PIdsRef.current.add(currentTrack.id);
+                    cancelP2PDownload(currentTrack.id);
+                  }
+                : undefined
+            }
+            onEmitDrawPoints={handleEmitDrawPoints}
+            subscribeRemoteDraw={subscribeRemoteDraw}
+            onDisableVideoDraw={() => setVideoDrawEnabled(false)}
             onToggleTheater={isPortraitMode ? undefined : () => setIsTheaterMode((prev) => !prev)}
             onStartReadyCheck={handleStartReadyCheck}
             onCancelReadyCheck={handleCancelReadyCheck}

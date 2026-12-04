@@ -1937,12 +1937,13 @@ io.on('connection', (socket) => {
     }
   });
 
-  // Host: Add local-only tracks (zero upload / zero server disk usage; synced via local copies on each device)
-  socket.on('host:add_local_tracks', ({ tracks }) => {
+  // Host: Add local-only or P2P-only tracks (zero upload / zero server disk usage)
+  socket.on('host:add_local_tracks', ({ tracks, mode }) => {
     if (!currentRoomId || !Array.isArray(tracks) || tracks.length === 0) return;
     const room = rooms.get(currentRoomId);
     if (!room || room.hostId !== socket.id) return;
 
+    const resolvedMode: 'local' | 'p2p' = mode === 'p2p' ? 'p2p' : 'local';
     room.lastActivityAt = Date.now();
     const addedItems: PlaylistItem[] = [];
     const batch = tracks.slice(0, 50);
@@ -1958,7 +1959,10 @@ io.on('connection', (socket) => {
 
       const ext = path.extname(cleanName).toLowerCase();
       const rawId = typeof raw.id === 'string' ? raw.id.trim() : '';
-      const itemId = isValidFileId(rawId) ? rawId : `loc_${uuidv4().replace(/-/g, '').slice(0, 16)}`;
+      const prefix = resolvedMode === 'p2p' ? 'p2p_' : 'loc_';
+      const itemId = isValidFileId(rawId)
+        ? rawId
+        : `${prefix}${uuidv4().replace(/-/g, '').slice(0, 16)}`;
       if (room.playlist.some((p) => p.id === itemId)) continue;
 
       const mimeType =
@@ -1987,7 +1991,7 @@ io.on('connection', (socket) => {
         size: Math.floor(size),
         mimeType,
         duration,
-        sourceMode: 'local',
+        sourceMode: resolvedMode,
         fingerprint,
       };
       room.playlist.push(item);
@@ -2002,7 +2006,11 @@ io.on('connection', (socket) => {
     });
 
     const noticeText =
-      addedItems.length === 1
+      resolvedMode === 'p2p'
+        ? addedItems.length === 1
+          ? `📡 Хост запустил P2P-раздачу (без загрузки на сервер): "${addedItems[0].originalName}"`
+          : `📡 Хост запустил P2P-раздачу видео (${addedItems.length} шт.) напрямую между участниками`
+        : addedItems.length === 1
         ? `📁 Хост добавил локальное видео (без загрузки на сервер): "${addedItems[0].originalName}"`
         : `📁 Хост добавил локальных видео (без загрузки на сервер): ${addedItems.length} шт.`;
 
@@ -2059,8 +2067,8 @@ io.on('connection', (socket) => {
     const [deletedItem] = room.playlist.splice(index, 1);
     room.lastActivityAt = Date.now();
 
-    // Asynchronously delete local file if present on server disk (skip for local-only tracks)
-    if (deletedItem.sourceMode !== 'local' && deletedItem.filename) {
+    // Asynchronously delete local file if present on server disk (skip for local/p2p tracks)
+    if (deletedItem.sourceMode !== 'local' && deletedItem.sourceMode !== 'p2p' && deletedItem.filename) {
       const roomDir = getRoomStorageDir(currentRoomId);
       const filePath = path.resolve(roomDir, path.basename(deletedItem.filename));
       if (filePath.startsWith(roomDir + path.sep)) {
@@ -2317,6 +2325,97 @@ io.on('connection', (socket) => {
       userId: socket.id,
       readyTrackIds: cleanReady,
       mismatchTrackIds: cleanMismatch,
+    });
+  });
+
+  // Track which playlist items a peer can seed in the P2P swarm (full or partial chunks)
+  socket.on('client:p2p_seed_state', ({ seedTrackIds }) => {
+    if (!currentRoomId) return;
+    const room = rooms.get(currentRoomId);
+    if (!room) return;
+
+    const user = room.users[socket.id];
+    if (!user) return;
+
+    const validTrackIds = new Set(room.playlist.map((t) => t.id));
+    const cleanSeeds = Array.isArray(seedTrackIds)
+      ? Array.from(
+          new Set(
+            seedTrackIds.filter(
+              (id): id is string => typeof id === 'string' && validTrackIds.has(id)
+            )
+          )
+        ).slice(0, 100)
+      : [];
+
+    user.p2pSeedTrackIds = cleanSeeds;
+
+    io.to(currentRoomId).emit('room:user_p2p_state', {
+      userId: socket.id,
+      seedTrackIds: cleanSeeds,
+    });
+  });
+
+  // Relay WebRTC P2P DataChannel signaling (SDP offer/answer + ICE) within the same room
+  socket.on('p2p:signal', (payload) => {
+    if (!currentRoomId || !payload || typeof payload !== 'object') return;
+    const room = rooms.get(currentRoomId);
+    if (!room || !room.users[socket.id]) return;
+
+    const { targetUserId, type, sdp, candidate } = payload;
+    if (
+      typeof targetUserId !== 'string' ||
+      targetUserId === socket.id ||
+      !room.users[targetUserId]
+    ) {
+      return;
+    }
+    if (type !== 'offer' && type !== 'answer' && type !== 'ice-candidate') return;
+
+    io.to(targetUserId).emit('p2p:signal', {
+      fromUserId: socket.id,
+      type,
+      sdp,
+      candidate,
+    });
+  });
+
+  // Pure relay for client-throttled collaborative video drawing batches (0 server canvas CPU)
+  socket.on('draw:points', (payload) => {
+    if (!currentRoomId || !payload || typeof payload !== 'object') return;
+    const room = rooms.get(currentRoomId);
+    if (!room) return;
+    const user = room.users[socket.id];
+    if (!user) return;
+
+    const { strokeId, color, points } = payload;
+    if (typeof strokeId !== 'string' || !strokeId || !Array.isArray(points) || points.length === 0) {
+      return;
+    }
+
+    const safeColor =
+      typeof color === 'string' && /^#[0-9a-fA-F]{6}$/.test(color) ? color : '#f43f5e';
+    const cleanPoints: Array<{ x: number; y: number }> = [];
+    const limit = Math.min(points.length, 50);
+
+    for (let i = 0; i < limit; i++) {
+      const pt = points[i];
+      if (!pt || typeof pt.x !== 'number' || typeof pt.y !== 'number') continue;
+      if (!Number.isFinite(pt.x) || !Number.isFinite(pt.y)) continue;
+      cleanPoints.push({
+        x: Math.max(0, Math.min(1, pt.x)),
+        y: Math.max(0, Math.min(1, pt.y)),
+      });
+    }
+
+    if (cleanPoints.length === 0) return;
+
+    socket.to(currentRoomId).emit('draw:points', {
+      strokeId: strokeId.slice(0, 48),
+      userId: socket.id,
+      nickname: user.nickname,
+      color: safeColor,
+      points: cleanPoints,
     });
   });
 

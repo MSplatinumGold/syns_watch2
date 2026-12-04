@@ -21,6 +21,9 @@ import {
   FolderOpen,
   HardDrive,
   AlertTriangle,
+  Pencil,
+  Share2,
+  Download,
 } from 'lucide-react';
 import type {
   PlaylistItem,
@@ -29,7 +32,10 @@ import type {
   FloatingEmojiItem,
   ReadyCheckState,
   User,
+  DrawPointInput,
+  DrawStrokePacket,
 } from '../types/watchparty.ts';
+import type { P2PDownloadState } from '../hooks/useP2PFileSwarm.ts';
 import { formatTime, parseTime, formatBytes } from '../utils/format.ts';
 import { DanmakuOverlay, FloatingEmojisOverlay } from './DanmakuOverlay.tsx';
 
@@ -44,9 +50,13 @@ interface VideoPlayerProps {
   floatingEmojis?: FloatingEmojiItem[];
   isTheaterMode?: boolean;
   ambilightEnabled?: boolean;
+  videoDrawEnabled?: boolean;
+  videoDrawColor?: string;
   clockOffsetMs?: number;
   localFileUrl?: string;
   localFileMismatch?: string;
+  p2pDownload?: P2PDownloadState;
+  p2pSeedersCount?: number;
   readyCheck?: ReadyCheckState | null;
   users?: Record<string, User>;
   currentUserId?: string;
@@ -63,6 +73,16 @@ interface VideoPlayerProps {
   onPickLocalFileForCurrentTrack?: () => void;
   onPickLocalFolder?: () => void;
   onPickLocalFiles?: () => void;
+  onStartP2PDownload?: () => void;
+  onTogglePauseP2PDownload?: () => void;
+  onCancelP2PDownload?: () => void;
+  onEmitDrawPoints?: (payload: {
+    strokeId: string;
+    color: string;
+    points: DrawPointInput[];
+  }) => void;
+  subscribeRemoteDraw?: (cb: (packet: DrawStrokePacket) => void) => () => void;
+  onDisableVideoDraw?: () => void;
   onToggleTheater?: () => void;
   onStartReadyCheck?: () => void;
   onCancelReadyCheck?: () => void;
@@ -80,9 +100,13 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   floatingEmojis = [],
   isTheaterMode,
   ambilightEnabled = true,
+  videoDrawEnabled = false,
+  videoDrawColor = '#f43f5e',
   clockOffsetMs = 0,
   localFileUrl,
   localFileMismatch,
+  p2pDownload,
+  p2pSeedersCount = 0,
   readyCheck = null,
   users = {},
   currentUserId = '',
@@ -99,6 +123,12 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   onPickLocalFileForCurrentTrack,
   onPickLocalFolder,
   onPickLocalFiles,
+  onStartP2PDownload,
+  onTogglePauseP2PDownload,
+  onCancelP2PDownload,
+  onEmitDrawPoints,
+  subscribeRemoteDraw,
+  onDisableVideoDraw,
   onToggleTheater,
   onStartReadyCheck,
   onCancelReadyCheck,
@@ -106,6 +136,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 }) => {
   const videoRef = useRef<HTMLVideoElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
+  const drawCanvasRef = useRef<HTMLCanvasElement>(null);
   const seekbarRef = useRef<HTMLDivElement>(null);
   const controlsTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const flashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -113,6 +144,28 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const isDraggingSeekRef = useRef(false);
   const lastProgressReportRef = useRef<number>(0);
   const lastReportedSecondRef = useRef<number>(-1);
+
+  // Collaborative video drawing state (pure refs -> 0 React re-renders during 60fps fade)
+  const drawStrokesRef = useRef<
+    Array<{
+      id: string;
+      color: string;
+      points: Array<{ x: number; y: number; t: number }>;
+    }>
+  >([]);
+  const drawRafRef = useRef<number | null>(null);
+  const isDrawingRef = useRef(false);
+  const activeStrokeIdRef = useRef<string>('');
+  const lastAddedDrawPtRef = useRef<{ x: number; y: number } | null>(null);
+  const pendingDrawBatchRef = useRef<{
+    strokeId: string;
+    color: string;
+    points: DrawPointInput[];
+  } | null>(null);
+  const videoDrawColorRef = useRef(videoDrawColor);
+  videoDrawColorRef.current = videoDrawColor;
+  const onEmitDrawPointsRef = useRef(onEmitDrawPoints);
+  onEmitDrawPointsRef.current = onEmitDrawPoints;
 
   // Sync reference anchor: { currentTime, serverTimestamp }
   const syncAnchorRef = useRef<{ currentTime: number; serverTimestamp: number }>({
@@ -228,7 +281,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     }
   }, [playbackState.isPlaying]);
 
-  // Cleanup controls & center flash timers on unmount
+  // Cleanup controls, center flash & drawing rAF timers on unmount
   useEffect(() => {
     return () => {
       if (controlsTimeoutRef.current) {
@@ -239,8 +292,285 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         clearTimeout(flashTimerRef.current);
         flashTimerRef.current = null;
       }
+      if (drawRafRef.current !== null) {
+        cancelAnimationFrame(drawRafRef.current);
+        drawRafRef.current = null;
+      }
     };
   }, []);
+
+  // Compute rendered video content rect inside container (accounts for object-contain letterboxing)
+  const getDrawBounds = useCallback(() => {
+    const container = containerRef.current;
+    if (!container) return { offsetX: 0, offsetY: 0, width: 1, height: 1, clientLeft: 0, clientTop: 0 };
+    const cRect = container.getBoundingClientRect();
+    const video = videoRef.current;
+    if (video && video.videoWidth > 0 && video.videoHeight > 0 && cRect.width > 0 && cRect.height > 0) {
+      const videoAspect = video.videoWidth / video.videoHeight;
+      const boxAspect = cRect.width / cRect.height;
+      let width = cRect.width;
+      let height = cRect.height;
+      let offsetX = 0;
+      let offsetY = 0;
+      if (boxAspect > videoAspect) {
+        height = cRect.height;
+        width = height * videoAspect;
+        offsetX = (cRect.width - width) / 2;
+      } else {
+        width = cRect.width;
+        height = width / videoAspect;
+        offsetY = (cRect.height - height) / 2;
+      }
+      return {
+        offsetX,
+        offsetY,
+        width: Math.max(1, width),
+        height: Math.max(1, height),
+        clientLeft: cRect.left + offsetX,
+        clientTop: cRect.top + offsetY,
+      };
+    }
+    return {
+      offsetX: 0,
+      offsetY: 0,
+      width: Math.max(1, cRect.width),
+      height: Math.max(1, cRect.height),
+      clientLeft: cRect.left,
+      clientTop: cRect.top,
+    };
+  }, []);
+
+  const ensureDrawLoop = useCallback(() => {
+    if (drawRafRef.current !== null) return;
+
+    const DRAW_TTL_MS = 5000;
+    const renderFrame = () => {
+      const canvas = drawCanvasRef.current;
+      const container = containerRef.current;
+      if (!canvas || !container) {
+        drawRafRef.current = null;
+        return;
+      }
+
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const cssW = Math.max(1, container.clientWidth);
+      const cssH = Math.max(1, container.clientHeight);
+      const targetW = Math.round(cssW * dpr);
+      const targetH = Math.round(cssH * dpr);
+      if (canvas.width !== targetW || canvas.height !== targetH) {
+        canvas.width = targetW;
+        canvas.height = targetH;
+      }
+
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        drawRafRef.current = null;
+        return;
+      }
+
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, cssW, cssH);
+
+      const now = performance.now();
+      const kept: typeof drawStrokesRef.current = [];
+      for (const stroke of drawStrokesRef.current) {
+        const freshPoints = stroke.points.filter((pt) => now - pt.t < DRAW_TTL_MS);
+        if (freshPoints.length > 0) {
+          stroke.points = freshPoints;
+          kept.push(stroke);
+        }
+      }
+      drawStrokesRef.current = kept;
+
+      if (kept.length === 0) {
+        ctx.globalAlpha = 1;
+        drawRafRef.current = null;
+        return;
+      }
+
+      const bounds = getDrawBounds();
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+
+      for (const stroke of kept) {
+        const pts = stroke.points;
+        ctx.strokeStyle = stroke.color;
+        ctx.fillStyle = stroke.color;
+
+        if (pts.length === 1) {
+          const p = pts[0];
+          const life = Math.max(0, 1 - (now - p.t) / DRAW_TTL_MS);
+          if (life <= 0.01) continue;
+          ctx.globalAlpha = Math.pow(life, 0.85);
+          ctx.beginPath();
+          ctx.arc(
+            bounds.offsetX + p.x * bounds.width,
+            bounds.offsetY + p.y * bounds.height,
+            1.6 + 1.8 * life,
+            0,
+            Math.PI * 2
+          );
+          ctx.fill();
+          continue;
+        }
+
+        for (let i = 1; i < pts.length; i++) {
+          const p0 = pts[i - 1];
+          const p1 = pts[i];
+          const life = Math.max(0, 1 - (now - p1.t) / DRAW_TTL_MS);
+          if (life <= 0.01) continue;
+
+          ctx.globalAlpha = Math.pow(life, 0.85);
+          ctx.lineWidth = 2.2 + 2.8 * life;
+          ctx.beginPath();
+          ctx.moveTo(
+            bounds.offsetX + p0.x * bounds.width,
+            bounds.offsetY + p0.y * bounds.height
+          );
+          ctx.lineTo(
+            bounds.offsetX + p1.x * bounds.width,
+            bounds.offsetY + p1.y * bounds.height
+          );
+          ctx.stroke();
+        }
+      }
+
+      ctx.globalAlpha = 1;
+      drawRafRef.current = requestAnimationFrame(renderFrame);
+    };
+
+    drawRafRef.current = requestAnimationFrame(renderFrame);
+  }, [getDrawBounds]);
+
+  const appendStrokePoints = useCallback(
+    (strokeId: string, color: string, pts: DrawPointInput[]) => {
+      if (pts.length === 0) return;
+      const now = performance.now();
+      const strokes = drawStrokesRef.current;
+      let target = strokes.find((s) => s.id === strokeId);
+      if (!target) {
+        target = { id: strokeId, color, points: [] };
+        strokes.push(target);
+        if (strokes.length > 80) {
+          strokes.splice(0, strokes.length - 80);
+        }
+      }
+      for (const pt of pts) {
+        target.points.push({ x: pt.x, y: pt.y, t: now });
+      }
+      if (target.points.length > 400) {
+        target.points.splice(0, target.points.length - 400);
+      }
+      ensureDrawLoop();
+    },
+    [ensureDrawLoop]
+  );
+
+  // Subscribe to remote collaborative draw packets directly without causing React re-renders
+  useEffect(() => {
+    if (!subscribeRemoteDraw) return;
+    return subscribeRemoteDraw((packet) => {
+      appendStrokePoints(packet.strokeId, packet.color, packet.points);
+    });
+  }, [subscribeRemoteDraw, appendStrokePoints]);
+
+  // Client-side 30 ms throttle flush for outgoing pointermove drawing batches
+  useEffect(() => {
+    if (!videoDrawEnabled) {
+      isDrawingRef.current = false;
+      pendingDrawBatchRef.current = null;
+      return;
+    }
+
+    const flushTimer = setInterval(() => {
+      const batch = pendingDrawBatchRef.current;
+      if (!batch || batch.points.length === 0) return;
+      pendingDrawBatchRef.current = {
+        strokeId: batch.strokeId,
+        color: batch.color,
+        points: [],
+      };
+      onEmitDrawPointsRef.current?.(batch);
+    }, 30);
+
+    return () => clearInterval(flushTimer);
+  }, [videoDrawEnabled]);
+
+  const flushPendingDrawNow = useCallback(() => {
+    const batch = pendingDrawBatchRef.current;
+    if (batch && batch.points.length > 0) {
+      pendingDrawBatchRef.current = null;
+      onEmitDrawPointsRef.current?.(batch);
+    } else {
+      pendingDrawBatchRef.current = null;
+    }
+  }, []);
+
+  const toNormalizedDrawPoint = useCallback(
+    (clientX: number, clientY: number): DrawPointInput => {
+      const bounds = getDrawBounds();
+      return {
+        x: Math.max(0, Math.min(1, (clientX - bounds.clientLeft) / bounds.width)),
+        y: Math.max(0, Math.min(1, (clientY - bounds.clientTop) / bounds.height)),
+      };
+    },
+    [getDrawBounds]
+  );
+
+  const handleDrawPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (!videoDrawEnabled) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    e.preventDefault();
+    try {
+      e.currentTarget.setPointerCapture?.(e.pointerId);
+    } catch {}
+
+    const strokeId = `${currentUserId || 'me'}_${Date.now().toString(36)}_${Math.random()
+      .toString(36)
+      .slice(2, 7)}`;
+    activeStrokeIdRef.current = strokeId;
+    isDrawingRef.current = true;
+
+    const pt = toNormalizedDrawPoint(e.clientX, e.clientY);
+    lastAddedDrawPtRef.current = pt;
+
+    const color = videoDrawColorRef.current;
+    appendStrokePoints(strokeId, color, [pt]);
+    pendingDrawBatchRef.current = {
+      strokeId,
+      color,
+      points: [pt],
+    };
+  };
+
+  const handleDrawPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (!videoDrawEnabled || !isDrawingRef.current) return;
+    const pt = toNormalizedDrawPoint(e.clientX, e.clientY);
+    const prev = lastAddedDrawPtRef.current;
+    if (prev) {
+      const dx = pt.x - prev.x;
+      const dy = pt.y - prev.y;
+      if (dx * dx + dy * dy < 0.000004) return;
+    }
+    lastAddedDrawPtRef.current = pt;
+
+    const strokeId = activeStrokeIdRef.current;
+    const color = videoDrawColorRef.current;
+    appendStrokePoints(strokeId, color, [pt]);
+
+    if (!pendingDrawBatchRef.current || pendingDrawBatchRef.current.strokeId !== strokeId) {
+      pendingDrawBatchRef.current = { strokeId, color, points: [pt] };
+    } else {
+      pendingDrawBatchRef.current.points.push(pt);
+    }
+  };
+
+  const handleDrawPointerUp = () => {
+    if (!isDrawingRef.current) return;
+    isDrawingRef.current = false;
+    lastAddedDrawPtRef.current = null;
+    flushPendingDrawNow();
+  };
 
   const triggerCenterFlash = useCallback((type: 'play' | 'pause') => {
     const id = Date.now();
@@ -844,7 +1174,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const readyProgressPercent =
     totalUsersCount > 0 ? Math.round((readyUsersCount / totalUsersCount) * 100) : 0;
 
-  const isLocalTrackMode = currentTrack?.sourceMode === 'local';
+  const isLocalTrackMode =
+    currentTrack?.sourceMode === 'local' || currentTrack?.sourceMode === 'p2p';
   const localTrackId = currentTrack?.id || '';
   const localReadyCount = isLocalTrackMode
     ? userList.filter((u) => {
@@ -916,15 +1247,14 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               }
         }
       >
-      {/* Video Element, Local File Prompt, or Empty State */}
+      {/* Video Element, P2P Swarm Prompt, Local File Prompt, or Empty State */}
       {videoSourceUrl ? (
         <video
           ref={videoRef}
           src={videoSourceUrl}
           preload={isLocalFile || playbackState.isPlaying || hasPlaybackStarted ? 'auto' : 'metadata'}
           playsInline
-          onClick={isHost ? handleTogglePlay : undefined}
-          className={`w-full h-full object-contain ${isHost ? 'cursor-pointer' : ''}`}
+          className="w-full h-full object-contain"
           onTimeUpdate={handleTimeUpdate}
           onLoadedMetadata={handleLoadedMetadata}
           onLoadedData={sampleAmbientColors}
@@ -940,6 +1270,113 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             );
           }}
         />
+      ) : currentTrack?.sourceMode === 'p2p' ? (
+        <div className="flex flex-col items-center justify-center p-3 sm:p-6 md:p-8 text-center max-w-lg z-20">
+          <div className="w-10 h-10 sm:w-14 sm:h-14 rounded-2xl bg-emerald-500/15 border border-emerald-500/35 flex items-center justify-center text-emerald-400 shadow-xl mb-2 sm:mb-3.5">
+            <Share2 className="w-5 h-5 sm:w-7 sm:h-7" />
+          </div>
+          <h3 className="text-xs sm:text-lg font-bold text-white tracking-tight">
+            P2P-раздача видео напрямую от участников
+          </h3>
+          <p className="text-[11px] sm:text-xs text-neutral-300 mt-1 max-w-md truncate font-mono">
+            {currentTrack.originalName} • {formatBytes(currentTrack.size)}
+          </p>
+
+          {p2pDownload ? (
+            <div className="w-full max-w-sm mt-3 space-y-2 bg-neutral-900/90 border border-neutral-800 rounded-2xl p-3">
+              <div className="flex items-center justify-between text-[11px] text-neutral-300">
+                <span className="font-medium flex items-center gap-1.5">
+                  {p2pDownload.status === 'paused' ? (
+                    'На паузе'
+                  ) : p2pDownload.status === 'connecting' ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-400" />
+                      <span>Подключение к пирам ({p2pSeedersCount})...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-400" />
+                      <span>Пиры в сети: {p2pDownload.activePeers}</span>
+                    </>
+                  )}
+                </span>
+                <span className="font-mono tabular-nums font-bold text-emerald-300">
+                  {p2pDownload.totalBytes > 0
+                    ? Math.min(100, Math.round((p2pDownload.downloadedBytes / p2pDownload.totalBytes) * 100))
+                    : 0}
+                  %
+                </span>
+              </div>
+
+              <div className="w-full h-2 bg-neutral-800 rounded-full overflow-hidden">
+                <div
+                  className="h-full bg-gradient-to-r from-emerald-500 to-sky-400 transition-all duration-150"
+                  style={{
+                    width: `${
+                      p2pDownload.totalBytes > 0
+                        ? Math.min(100, (p2pDownload.downloadedBytes / p2pDownload.totalBytes) * 100)
+                        : 0
+                    }%`,
+                  }}
+                />
+              </div>
+
+              <div className="flex items-center justify-between text-[10px] text-neutral-400 font-mono tabular-nums">
+                <span>
+                  {formatBytes(p2pDownload.downloadedBytes)} / {formatBytes(p2pDownload.totalBytes)}
+                </span>
+                <span>
+                  {p2pDownload.speedBps > 0 ? `${formatBytes(p2pDownload.speedBps)}/с` : 'Ожидание...'}
+                </span>
+              </div>
+
+              <div className="flex items-center justify-center gap-2 pt-1">
+                {onTogglePauseP2PDownload && (
+                  <button
+                    type="button"
+                    onClick={onTogglePauseP2PDownload}
+                    className="px-3 py-1 rounded-lg bg-neutral-800 hover:bg-neutral-700 text-neutral-200 text-xs font-medium border border-neutral-700 cursor-pointer"
+                  >
+                    {p2pDownload.status === 'paused' ? 'Продолжить' : 'Пауза'}
+                  </button>
+                )}
+                {onCancelP2PDownload && (
+                  <button
+                    type="button"
+                    onClick={onCancelP2PDownload}
+                    className="px-3 py-1 rounded-lg bg-rose-950/60 hover:bg-rose-900/70 text-rose-200 text-xs font-medium border border-rose-700/50 cursor-pointer"
+                  >
+                    Отмена
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+              {onStartP2PDownload && (
+                <button
+                  type="button"
+                  onClick={onStartP2PDownload}
+                  className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 shadow-lg shadow-emerald-600/30 transition active:scale-95 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>
+                    Получить по P2P {p2pSeedersCount > 0 ? `(${p2pSeedersCount} пир.)` : ''}
+                  </span>
+                </button>
+              )}
+              {onPickLocalFileForCurrentTrack && (
+                <button
+                  type="button"
+                  onClick={onPickLocalFileForCurrentTrack}
+                  className="px-3 py-2 bg-neutral-800 hover:bg-neutral-700 text-neutral-200 rounded-xl text-xs font-medium border border-neutral-700 transition cursor-pointer"
+                >
+                  Уже есть на диске
+                </button>
+              )}
+            </div>
+          )}
+        </div>
       ) : currentTrack?.sourceMode === 'local' ? (
         <div className="flex flex-col items-center justify-center p-3 sm:p-6 md:p-8 text-center max-w-lg z-20">
           <div className="w-10 h-10 sm:w-14 sm:h-14 rounded-2xl bg-sky-500/15 border border-sky-500/30 flex items-center justify-center text-sky-400 shadow-xl mb-2 sm:mb-3.5">
@@ -955,6 +1392,32 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             Выберите заранее скачанную копию этого видео или укажите папку с сериями — плеер сам сопоставит файлы и сразу синхронизируется с комнатой.
           </p>
 
+          {p2pDownload ? (
+            <div className="w-full max-w-sm mt-2 mb-2 space-y-1.5 bg-neutral-900/90 border border-neutral-800 rounded-xl p-2.5">
+              <div className="flex items-center justify-between text-[11px] text-emerald-300 font-mono tabular-nums">
+                <span>P2P скачивание ({p2pDownload.activePeers} пир.)</span>
+                <span>
+                  {p2pDownload.totalBytes > 0
+                    ? Math.min(100, Math.round((p2pDownload.downloadedBytes / p2pDownload.totalBytes) * 100))
+                    : 0}
+                  %
+                </span>
+              </div>
+              <div className="w-full h-1.5 bg-neutral-800 rounded-full overflow-hidden">
+                <div
+                  className="h-full bg-emerald-500 transition-all duration-150"
+                  style={{
+                    width: `${
+                      p2pDownload.totalBytes > 0
+                        ? Math.min(100, (p2pDownload.downloadedBytes / p2pDownload.totalBytes) * 100)
+                        : 0
+                    }%`,
+                  }}
+                />
+              </div>
+            </div>
+          ) : null}
+
           <div className="mt-2.5 sm:mt-0 flex flex-wrap items-center justify-center gap-2">
             {onPickLocalFileForCurrentTrack && (
               <button
@@ -964,6 +1427,17 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
               >
                 <Film className="w-3.5 h-3.5" />
                 <span>Выбрать этот файл</span>
+              </button>
+            )}
+            {p2pSeedersCount > 0 && !p2pDownload && onStartP2PDownload && (
+              <button
+                type="button"
+                onClick={onStartP2PDownload}
+                className="px-3 py-1.5 sm:px-3.5 sm:py-2 bg-emerald-600/20 hover:bg-emerald-600/35 text-emerald-200 border border-emerald-500/40 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer"
+                title="Скачать напрямую с устройств участников по P2P, если файла нет под рукой"
+              >
+                <Share2 className="w-3.5 h-3.5 text-emerald-400" />
+                <span>Скачать P2P ({p2pSeedersCount})</span>
               </button>
             )}
             {onPickLocalFolder && (
@@ -1069,6 +1543,20 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           </div>
         </div>
       )}
+
+      {/* Collaborative Video Drawing Canvas (5s fading trail, active when enabled in settings) */}
+      <canvas
+        ref={drawCanvasRef}
+        onPointerDown={handleDrawPointerDown}
+        onPointerMove={handleDrawPointerMove}
+        onPointerUp={handleDrawPointerUp}
+        onPointerCancel={handleDrawPointerUp}
+        className={`absolute inset-0 w-full h-full z-[18] ${
+          videoDrawEnabled
+            ? 'pointer-events-auto cursor-crosshair touch-none'
+            : 'pointer-events-none'
+        }`}
+      />
 
       {/* Danmaku & Floating Emojis Overlays */}
       <DanmakuOverlay items={danmakuItems} enabled={danmakuEnabled} />
@@ -1247,6 +1735,22 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
+          {videoDrawEnabled && onDisableVideoDraw && (
+            <button
+              type="button"
+              onClick={onDisableVideoDraw}
+              className="px-2.5 py-1 rounded-full text-xs font-medium flex items-center gap-1.5 transition cursor-pointer border bg-neutral-900/90 hover:bg-neutral-800 text-white border-white/20"
+              title="Режим рисования поверх видео включен (нажмите, чтобы выключить)"
+            >
+              <span
+                className="w-2.5 h-2.5 rounded-full shrink-0 border border-white/40"
+                style={{ backgroundColor: videoDrawColor }}
+              />
+              <Pencil className="w-3 h-3 shrink-0" />
+              <span className="hidden sm:inline">Рисование</span>
+            </button>
+          )}
+
           {isHost && isLocalTrackMode && totalUsersCount > 0 && (
             <button
               type="button"
