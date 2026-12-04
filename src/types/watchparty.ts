@@ -11,6 +11,8 @@ export interface User {
   voiceMode?: VoiceMode;
   isMicOn?: boolean;
   isSpeaking?: boolean;
+  localReadyTrackIds?: string[];
+  localMismatchTrackIds?: string[];
 }
 
 export interface PlaylistItem {
@@ -162,6 +164,7 @@ export interface ClientToServerEvents {
   'client:buffering_start': () => void;
   'client:buffering_end': () => void;
   'client:progress': (payload: { currentTime: number }) => void;
+  'client:local_ready_state': (payload: { readyTrackIds: string[]; mismatchTrackIds?: string[] }) => void;
   'host:close_room': () => void;
   'chat:send': (payload: { text: string; replyTo?: ChatReplyRef; stickerId?: string }) => void;
   'chat:edit': (payload: { messageId: string; text: string }) => void;
@@ -185,6 +188,11 @@ export interface ServerToClientEvents {
   'room:user_left': (payload: { userId: string; newHostId?: string }) => void;
   'room:user_updated': (payload: { userId: string; nickname: string }) => void;
   'room:user_prefix_updated': (payload: { userId: string; prefix: string }) => void;
+  'room:user_local_state': (payload: {
+    userId: string;
+    readyTrackIds: string[];
+    mismatchTrackIds: string[];
+  }) => void;
   'room:host_changed': (payload: { hostId: string }) => void;
   'sync:time_pong': (payload: { clientSentAt: number; serverTime: number }) => void;
   'sync:play': (payload: { currentTime: number; serverTimestamp: number }) => void;

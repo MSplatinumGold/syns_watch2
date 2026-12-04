@@ -13,7 +13,6 @@ import {
   Film,
   AlertCircle,
   RotateCcw,
-  Gauge,
   UploadCloud,
   PanelRightClose,
   PanelRightOpen,
@@ -60,6 +59,7 @@ interface VideoPlayerProps {
   onTrackEnded: () => void;
   onProgressReport?: (currentTime: number) => void;
   onTriggerUpload?: () => void;
+  onOpenParticipants?: () => void;
   onPickLocalFileForCurrentTrack?: () => void;
   onPickLocalFolder?: () => void;
   onPickLocalFiles?: () => void;
@@ -95,6 +95,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   onTrackEnded,
   onProgressReport,
   onTriggerUpload,
+  onOpenParticipants,
   onPickLocalFileForCurrentTrack,
   onPickLocalFolder,
   onPickLocalFiles,
@@ -133,7 +134,6 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const [hoverSeekPos, setHoverSeekPos] = useState(0);
   const [videoError, setVideoError] = useState<string | null>(null);
   const [scrubbingTime, setScrubbingTime] = useState<number | null>(null);
-  const [playbackRate, setPlaybackRate] = useState<number>(1.0);
   const stageRef = useRef<HTMLDivElement>(null);
   const [stageDimensions, setStageDimensions] = useState<{ width: number; height: number } | null>(null);
 
@@ -148,7 +148,6 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const durationRef = useRef(0);
   durationRef.current = duration;
   const playbackRateRef = useRef(1.0);
-  playbackRateRef.current = playbackRate;
   const isPlayingRef = useRef(playbackState.isPlaying);
   isPlayingRef.current = playbackState.isPlaying;
   const isMutedRef = useRef(isMuted);
@@ -431,7 +430,6 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         setAutoplayBlocked(false);
         if (playbackRateRef.current !== 1.0) {
           playbackRateRef.current = 1.0;
-          setPlaybackRate(1.0);
         }
         return;
       }
@@ -457,26 +455,19 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           video.currentTime = expectedTime;
         }
         video.playbackRate = 1.0;
-        if (playbackRateRef.current !== 1.0) {
-          playbackRateRef.current = 1.0;
-          setPlaybackRate(1.0);
-        }
+        playbackRateRef.current = 1.0;
       }
       // Smooth catch-up / slow-down if slightly drifted (0.15s - 1.5s)
       else if (delta > 0.15) {
         const rate = video.currentTime < expectedTime ? 1.05 : 0.95;
         video.playbackRate = rate;
-        if (playbackRateRef.current !== rate) {
-          playbackRateRef.current = rate;
-          setPlaybackRate(rate);
-        }
+        playbackRateRef.current = rate;
       }
       // Perfectly in sync (<= 0.15s)
       else {
         if (video.playbackRate !== 1.0 || playbackRateRef.current !== 1.0) {
           video.playbackRate = 1.0;
           playbackRateRef.current = 1.0;
-          setPlaybackRate(1.0);
         }
       }
     }, 350);
@@ -853,6 +844,36 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const readyProgressPercent =
     totalUsersCount > 0 ? Math.round((readyUsersCount / totalUsersCount) * 100) : 0;
 
+  const isLocalTrackMode = currentTrack?.sourceMode === 'local';
+  const localTrackId = currentTrack?.id || '';
+  const localReadyCount = isLocalTrackMode
+    ? userList.filter((u) => {
+        if (u.id === currentUserId) return Boolean(localFileUrl);
+        return Boolean(u.localReadyTrackIds?.includes(localTrackId));
+      }).length
+    : 0;
+  const localMissingNicks = isLocalTrackMode
+    ? userList
+        .filter((u) => {
+          if (u.id === currentUserId) return !localFileUrl;
+          return !u.localReadyTrackIds?.includes(localTrackId);
+        })
+        .map((u) => u.nickname)
+    : [];
+  const localMismatchNicks = isLocalTrackMode
+    ? userList
+        .filter((u) => {
+          if (u.id === currentUserId) return Boolean(localFileMismatch);
+          return Boolean(u.localMismatchTrackIds?.includes(localTrackId));
+        })
+        .map((u) => u.nickname)
+    : [];
+  const allLocalFilesReady =
+    isLocalTrackMode &&
+    totalUsersCount > 0 &&
+    localReadyCount === totalUsersCount &&
+    localMismatchNicks.length === 0;
+
   return (
     <div
       ref={stageRef}
@@ -1090,38 +1111,6 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         </div>
       )}
 
-      {/* Status Pill for Viewer */}
-      {!isHost && videoSourceUrl && (
-        <div className="absolute top-4 left-4 z-20 pointer-events-none flex items-center gap-2">
-          <div className="flex items-center gap-2 bg-black/60 backdrop-blur-md px-3 py-1.5 rounded-full text-xs font-medium text-neutral-300 border border-white/10 shadow-lg">
-            {playbackState.isSystemPausedForBuffering ? (
-              <>
-                <span className="w-2 h-2 rounded-full bg-amber-400 animate-ping" />
-                <span className="text-amber-300">Буферизация...</span>
-              </>
-            ) : playbackState.isPlaying ? (
-              <>
-                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-                <span className="text-emerald-300">В синхроне</span>
-              </>
-            ) : (
-              <>
-                <span className="w-2 h-2 rounded-full bg-neutral-400" />
-                <span>Пауза</span>
-              </>
-            )}
-          </div>
-
-          {/* Smooth drift speed adjustment pill (Item 7) */}
-          {playbackRate !== 1.0 && playbackState.isPlaying && (
-            <div className="flex items-center gap-1 bg-amber-500/20 backdrop-blur-md border border-amber-500/40 text-amber-300 px-2.5 py-1 rounded-full text-[11px] font-mono tabular-nums font-semibold animate-pulse">
-              <Gauge className="w-3 h-3" />
-              <span>{playbackRate === 1.05 ? '⚡ 1.05x догонка' : '🐢 0.95x подгонка'}</span>
-            </div>
-          )}
-        </div>
-      )}
-
       {/* Floating Ready Check ("Все на месте? 🍿") Card */}
       {readyCheck && (
         <div className="absolute top-11 sm:top-14 left-1/2 -translate-x-1/2 z-30 w-[calc(100%-1.5rem)] max-w-md pointer-events-auto">
@@ -1258,6 +1247,44 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
+          {isHost && isLocalTrackMode && totalUsersCount > 0 && (
+            <button
+              type="button"
+              onClick={onOpenParticipants}
+              className={`px-2.5 py-1 rounded-full text-xs font-medium flex items-center gap-1.5 transition cursor-pointer border font-mono tabular-nums ${
+                allLocalFilesReady
+                  ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                  : 'bg-amber-500/20 text-amber-200 border-amber-500/40 hover:bg-amber-500/30'
+              }`}
+              title={
+                allLocalFilesReady
+                  ? 'Все участники подключили локальный файл'
+                  : [
+                      localMissingNicks.length > 0
+                        ? `Не выбрали файл: ${localMissingNicks.join(', ')}`
+                        : '',
+                      localMismatchNicks.length > 0
+                        ? `Другая версия файла: ${localMismatchNicks.join(', ')}`
+                        : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' • ')
+              }
+            >
+              <HardDrive className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                {localReadyCount}/{totalUsersCount}
+              </span>
+              {!allLocalFilesReady && (
+                <span className="hidden md:inline text-[11px]">
+                  {localMissingNicks.length > 0
+                    ? `(${localMissingNicks.length} без файла)`
+                    : '(разная версия)'}
+                </span>
+              )}
+            </button>
+          )}
+
           {isHost && onStartReadyCheck && (
             <button
               type="button"

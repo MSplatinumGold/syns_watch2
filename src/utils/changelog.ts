@@ -1,4 +1,4 @@
-export const APP_VERSION = '1.0.7 Release';
+export const APP_VERSION = '1.0.8 Release';
 
 export type ChangelogTag = 'Release' | 'Beta' | 'Alpha';
 
@@ -11,6 +11,16 @@ export interface ChangelogEntry {
 }
 
 export const CHANGELOG: ChangelogEntry[] = [
+  {
+    version: '1.0.8 Release',
+    date: '04.12.2026',
+    title: 'Контроль локального доступа у участников и чистый экран зрителя',
+    tag: 'Release',
+    changes: [
+      'Хост теперь в реальном времени видит, кто из участников подключил локальный файл: общий счётчик в шапке плеера, счётчик «У людей: X/Y» на треках в плейлисте и статус каждого зрителя во вкладке «Люди».',
+      'Убраны назойливые плашки «В синхроне», «Пауза» и «1.05x догонка / 0.95x подгонка» с экрана зрителя — плавная синхронизация работает незаметно в фоне.',
+    ],
+  },
   {
     version: '1.0.7 Release',
     date: '30.11.2026',

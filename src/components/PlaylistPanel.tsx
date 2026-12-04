@@ -15,7 +15,7 @@ import {
   FolderOpen,
   Files,
 } from 'lucide-react';
-import type { PlaylistItem } from '../types/watchparty.ts';
+import type { PlaylistItem, User } from '../types/watchparty.ts';
 import { formatBytes } from '../utils/format.ts';
 
 const CHUNK_SIZE = 6 * 1024 * 1024; // 6 MB chunks: cuts high-ping (300+ ms RTT) HTTP turnaround pauses 3x while staying proxy-friendly
@@ -60,6 +60,7 @@ interface PlaylistPanelProps {
   roomId: string;
   hostToken: string;
   socketId: string;
+  users?: Record<string, User>;
   localTrackUrls?: Record<string, string>;
   localTrackMismatches?: Record<string, string>;
   localLibraryLabel?: string | null;
@@ -89,6 +90,7 @@ export const PlaylistPanel: React.FC<PlaylistPanelProps> = ({
   roomId,
   hostToken,
   socketId,
+  users = {},
   localTrackUrls,
   localTrackMismatches,
   localLibraryLabel,
@@ -862,6 +864,24 @@ export const PlaylistPanel: React.FC<PlaylistPanelProps> = ({
             const isLocalOnlyTrack = item.sourceMode === 'local';
             const hasLocalBound = Boolean(localTrackUrls?.[item.id]);
             const mismatchMsg = localTrackMismatches?.[item.id];
+            const userList = Object.values(users);
+            const totalUsers = userList.length;
+            const readyUsers = isLocalOnlyTrack
+              ? userList.filter((u) =>
+                  u.id === socketId
+                    ? hasLocalBound
+                    : Boolean(u.localReadyTrackIds?.includes(item.id))
+                ).length
+              : 0;
+            const missingNicks = isLocalOnlyTrack
+              ? userList
+                  .filter((u) =>
+                    u.id === socketId
+                      ? !hasLocalBound
+                      : !u.localReadyTrackIds?.includes(item.id)
+                  )
+                  .map((u) => u.nickname)
+              : [];
 
             return (
               <div
@@ -931,6 +951,22 @@ export const PlaylistPanel: React.FC<PlaylistPanelProps> = ({
                         >
                           ⚠️ Другая версия
                         </button>
+                      )}
+                      {isLocalOnlyTrack && totalUsers > 0 && (
+                        <span
+                          className={`text-[9px] px-1.5 py-0.2 rounded border font-mono tabular-nums font-semibold ${
+                            readyUsers === totalUsers
+                              ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                              : 'bg-amber-500/15 border-amber-500/35 text-amber-200'
+                          }`}
+                          title={
+                            readyUsers === totalUsers
+                              ? 'Файл выбран у всех участников комнаты'
+                              : `Ожидание выбора файла: ${missingNicks.join(', ')}`
+                          }
+                        >
+                          У людей: {readyUsers}/{totalUsers}
+                        </span>
                       )}
                       {isLocalOnlyTrack && !hasLocalBound && onPickLocalFileForTrack && (
                         <button

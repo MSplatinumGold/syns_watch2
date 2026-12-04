@@ -2280,6 +2280,46 @@ io.on('connection', (socket) => {
     }
   });
 
+  // Track which playlist tracks each participant has attached locally (0 MB local copy mode)
+  socket.on('client:local_ready_state', ({ readyTrackIds, mismatchTrackIds }) => {
+    if (!currentRoomId) return;
+    const room = rooms.get(currentRoomId);
+    if (!room) return;
+
+    const user = room.users[socket.id];
+    if (!user) return;
+
+    const validTrackIds = new Set(room.playlist.map((t) => t.id));
+    const cleanReady = Array.isArray(readyTrackIds)
+      ? Array.from(
+          new Set(
+            readyTrackIds.filter(
+              (id): id is string => typeof id === 'string' && validTrackIds.has(id)
+            )
+          )
+        ).slice(0, 100)
+      : [];
+    const readySet = new Set(cleanReady);
+    const cleanMismatch = Array.isArray(mismatchTrackIds)
+      ? Array.from(
+          new Set(
+            mismatchTrackIds.filter(
+              (id): id is string => typeof id === 'string' && readySet.has(id)
+            )
+          )
+        ).slice(0, 100)
+      : [];
+
+    user.localReadyTrackIds = cleanReady;
+    user.localMismatchTrackIds = cleanMismatch;
+
+    io.to(currentRoomId).emit('room:user_local_state', {
+      userId: socket.id,
+      readyTrackIds: cleanReady,
+      mismatchTrackIds: cleanMismatch,
+    });
+  });
+
   // Host: Close Room (Immediate purge of all data and files)
   socket.on('host:close_room', () => {
     if (!currentRoomId) return;

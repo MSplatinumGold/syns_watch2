@@ -124,6 +124,7 @@ export default function App() {
   const pendingTargetTrackIdRef = useRef<string | null>(null);
   const localTrackUrlsRef = useRef<Record<string, string>>({});
   localTrackUrlsRef.current = localTrackUrls;
+  const lastEmittedLocalStateRef = useRef<string>('');
 
   const showAppNotice = useCallback((text: string, type: 'error' | 'info' = 'info') => {
     setAppNotice({ type, text });
@@ -379,6 +380,7 @@ export default function App() {
 
     socket.on('disconnect', () => {
       setIsConnected(false);
+      lastEmittedLocalStateRef.current = '';
     });
 
     // Room initial state
@@ -457,6 +459,24 @@ export default function App() {
             [userId]: {
               ...prev.users[userId],
               prefix: prefix || undefined,
+            },
+          },
+        };
+      });
+    });
+
+    // User local file readiness updated
+    socket.on('room:user_local_state', ({ userId, readyTrackIds, mismatchTrackIds }) => {
+      setRoomState((prev) => {
+        if (!prev || !prev.users[userId]) return prev;
+        return {
+          ...prev,
+          users: {
+            ...prev.users,
+            [userId]: {
+              ...prev.users[userId],
+              localReadyTrackIds: readyTrackIds,
+              localMismatchTrackIds: mismatchTrackIds,
             },
           },
         };
@@ -814,6 +834,7 @@ export default function App() {
     setLocalTrackMismatches({});
     setLocalLibrary([]);
     setLocalLibraryLabel(null);
+    lastEmittedLocalStateRef.current = '';
     const currentRId = roomIdRef.current;
     if (currentRId) {
       try {
@@ -1033,6 +1054,29 @@ export default function App() {
       cancelled = true;
     };
   }, [roomState?.playlist, localLibrary, showAppNotice]);
+
+  // Broadcast local file readiness state to room participants (deduplicated to minimize socket traffic)
+  useEffect(() => {
+    if (!isConnected || !roomState?.playlist) return;
+
+    const playlistIds = new Set(roomState.playlist.map((t) => t.id));
+    const readyTrackIds = Object.keys(localTrackUrls)
+      .filter((id) => playlistIds.has(id))
+      .sort();
+    const readySet = new Set(readyTrackIds);
+    const mismatchTrackIds = Object.keys(localTrackMismatches)
+      .filter((id) => readySet.has(id))
+      .sort();
+
+    const serialized = `${readyTrackIds.join(',')}::${mismatchTrackIds.join(',')}`;
+    if (serialized === lastEmittedLocalStateRef.current) return;
+
+    lastEmittedLocalStateRef.current = serialized;
+    socketRef.current?.emit('client:local_ready_state', {
+      readyTrackIds,
+      mismatchTrackIds,
+    });
+  }, [isConnected, roomState?.playlist, localTrackUrls, localTrackMismatches]);
 
   const handlePickLocalFolder = useCallback(async () => {
     const win = window as unknown as {
@@ -1380,6 +1424,7 @@ export default function App() {
           roomId={roomId}
           hostToken={hostToken}
           socketId={socketId}
+          users={roomState?.users || {}}
           localTrackUrls={localTrackUrls}
           localTrackMismatches={localTrackMismatches}
           localLibraryLabel={localLibraryLabel}
@@ -1406,6 +1451,10 @@ export default function App() {
           isHost={isHost}
           roomId={roomId}
           hostCurrentTime={roomState?.playbackState.currentTime || 0}
+          currentTrack={currentTrack}
+          localTracks={(roomState?.playlist || []).filter((t) => t.sourceMode === 'local')}
+          localTrackUrls={localTrackUrls}
+          localTrackMismatches={localTrackMismatches}
           onTransferHost={handleTransferHost}
           onSetUserPrefix={handleSetUserPrefix}
           onStartReadyCheck={handleStartReadyCheck}
@@ -1514,6 +1563,7 @@ export default function App() {
             onStartReadyCheck={handleStartReadyCheck}
             onCancelReadyCheck={handleCancelReadyCheck}
             onConfirmReady={handleConfirmReady}
+            onOpenParticipants={() => handleSelectTab('participants')}
           />
         </section>
 

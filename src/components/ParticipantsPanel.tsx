@@ -11,8 +11,9 @@ import {
   Volume2,
   VolumeX,
   AlertTriangle,
+  HardDrive,
 } from 'lucide-react';
-import type { User } from '../types/watchparty.ts';
+import type { PlaylistItem, User } from '../types/watchparty.ts';
 import type { PeerConnectionStatus } from '../hooks/useVoiceChat.ts';
 import { formatTime, copyToClipboard } from '../utils/format.ts';
 
@@ -25,6 +26,10 @@ interface ParticipantsPanelProps {
   isHost: boolean;
   roomId: string;
   hostCurrentTime?: number;
+  currentTrack?: PlaylistItem;
+  localTracks?: PlaylistItem[];
+  localTrackUrls?: Record<string, string>;
+  localTrackMismatches?: Record<string, string>;
   isSelfSpeaking?: boolean;
   peerStates?: Record<string, PeerConnectionStatus>;
   mutedPeerIds?: Record<string, boolean>;
@@ -45,6 +50,10 @@ export const ParticipantsPanel: React.FC<ParticipantsPanelProps> = ({
   isHost,
   roomId,
   hostCurrentTime = 0,
+  currentTrack,
+  localTracks = [],
+  localTrackUrls = {},
+  localTrackMismatches = {},
   isSelfSpeaking = false,
   peerStates = {},
   mutedPeerIds = {},
@@ -61,6 +70,30 @@ export const ParticipantsPanel: React.FC<ParticipantsPanelProps> = ({
   const [editingPrefixUserId, setEditingPrefixUserId] = useState<string | null>(null);
   const [prefixInput, setPrefixInput] = useState('');
   const userList = Object.values(users);
+  const isCurrentTrackLocal = currentTrack?.sourceMode === 'local';
+  const currentLocalId = currentTrack?.id || '';
+
+  const getUserLocalIds = (user: User) => {
+    if (user.id === currentUserId) {
+      return {
+        readyIds: Object.keys(localTrackUrls),
+        mismatchIds: Object.keys(localTrackMismatches),
+      };
+    }
+    return {
+      readyIds: user.localReadyTrackIds || [],
+      mismatchIds: user.localMismatchTrackIds || [],
+    };
+  };
+
+  const currentLocalReadyUsers = isCurrentTrackLocal
+    ? userList.filter((u) => getUserLocalIds(u).readyIds.includes(currentLocalId)).length
+    : 0;
+  const currentLocalAllReady =
+    isCurrentTrackLocal &&
+    userList.length > 0 &&
+    currentLocalReadyUsers === userList.length &&
+    userList.every((u) => !getUserLocalIds(u).mismatchIds.includes(currentLocalId));
 
   const handleCopyLink = async () => {
     const inviteUrl = `${window.location.origin}?room=${roomId}`;
@@ -134,6 +167,33 @@ export const ParticipantsPanel: React.FC<ParticipantsPanelProps> = ({
         </div>
       </div>
 
+      {/* Local Copy Readiness Summary Banner */}
+      {isCurrentTrackLocal && currentTrack && (
+        <div
+          className={`px-3.5 py-2 border-b text-[11px] flex items-center justify-between gap-2 ${
+            currentLocalAllReady
+              ? 'bg-emerald-950/35 border-emerald-500/25 text-emerald-200'
+              : 'bg-amber-950/30 border-amber-500/25 text-amber-200'
+          }`}
+        >
+          <div className="flex items-center gap-1.5 min-w-0">
+            <HardDrive
+              className={`w-3.5 h-3.5 shrink-0 ${
+                currentLocalAllReady ? 'text-emerald-400' : 'text-amber-400'
+              }`}
+            />
+            <span className="truncate font-medium">
+              {currentLocalAllReady
+                ? 'У всех выбран локальный файл'
+                : 'Ожидание выбора локального файла'}
+            </span>
+          </div>
+          <span className="font-mono tabular-nums font-bold shrink-0">
+            {currentLocalReadyUsers}/{userList.length}
+          </span>
+        </div>
+      )}
+
       {/* Users List */}
       <div className="flex-1 overflow-y-auto p-3 space-y-2">
         {userList.map((user) => {
@@ -146,6 +206,15 @@ export const ParticipantsPanel: React.FC<ParticipantsPanelProps> = ({
           const peerMuted = Boolean(mutedPeerIds[user.id]);
           const peerVol = peerVolumes[user.id] ?? 100;
           const peerConn = peerStates[user.id];
+          const { readyIds: userLocalReadyIds, mismatchIds: userLocalMismatchIds } =
+            getUserLocalIds(user);
+          const hasCurrentLocalFile = isCurrentTrackLocal && userLocalReadyIds.includes(currentLocalId);
+          const hasCurrentLocalMismatch =
+            isCurrentTrackLocal && userLocalMismatchIds.includes(currentLocalId);
+          const localReadyTotalForUser =
+            localTracks.length > 0
+              ? localTracks.filter((t) => userLocalReadyIds.includes(t.id)).length
+              : 0;
 
           return (
             <div
@@ -232,6 +301,37 @@ export const ParticipantsPanel: React.FC<ParticipantsPanelProps> = ({
                           : `Отстает на ${drift.toFixed(1)}s`}
                       </span>
                     </div>
+
+                    {/* Local File Access Readiness Badge */}
+                    {(isCurrentTrackLocal || localTracks.length > 0) && (
+                      <div className="flex items-center flex-wrap gap-1.5 mt-1">
+                        {isCurrentTrackLocal && (
+                          hasCurrentLocalFile ? (
+                            hasCurrentLocalMismatch ? (
+                              <span className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/40 text-amber-300 font-medium">
+                                <AlertTriangle className="w-2.5 h-2.5 shrink-0" />
+                                Другая версия файла
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 font-medium">
+                                <Check className="w-2.5 h-2.5 shrink-0" />
+                                Локальный файл готов
+                              </span>
+                            )
+                          ) : (
+                            <span className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded bg-rose-500/15 border border-rose-500/35 text-rose-300 font-medium">
+                              <HardDrive className="w-2.5 h-2.5 shrink-0" />
+                              Не выбрал файл
+                            </span>
+                          )
+                        )}
+                        {localTracks.length > 1 && (
+                          <span className="text-[10px] font-mono tabular-nums text-neutral-400">
+                            серий: {localReadyTotalForUser}/{localTracks.length}
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </div>
                 </div>
 
