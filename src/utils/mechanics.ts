@@ -111,6 +111,13 @@ export const CHAT_MECHANICS: MechanicItem[] = [
     badge: 'до 10 МБ',
     role: 'Все',
   },
+  {
+    title: 'Звук новых сообщений',
+    description:
+      'При каждом входящем сообщении от участников звучит короткий мягкий сигнал. Его можно отключить в Настройках («Звук сообщений в чате»).',
+    badge: 'Настройки',
+    role: 'Все',
+  },
 ];
 
 export const ROOM_MECHANICS: MechanicItem[] = [

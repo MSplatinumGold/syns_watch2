@@ -1,4 +1,4 @@
-export const APP_VERSION = '1.0.9 Release';
+export const APP_VERSION = '1.0.10 Release';
 
 export type ChangelogTag = 'Release' | 'Beta' | 'Alpha';
 
@@ -11,6 +11,16 @@ export interface ChangelogEntry {
 }
 
 export const CHANGELOG: ChangelogEntry[] = [
+  {
+    version: '1.0.10 Release',
+    date: '04.12.2026',
+    title: 'Короткий звук уведомления о новых сообщениях в чате',
+    tag: 'Release',
+    changes: [
+      'Добавлен мягкий короткий звуковой сигнал при получении нового сообщения от участников в чате (синтезируется локально в браузере, 0 байт трафика).',
+      'В настройках появился тумблер «Звук сообщений в чате» (включён по умолчанию, при включении сразу проигрывает тестовый сигнал).',
+    ],
+  },
   {
     version: '1.0.9 Release',
     date: '04.12.2026',

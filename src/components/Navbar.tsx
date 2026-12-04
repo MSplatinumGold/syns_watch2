@@ -21,6 +21,7 @@ import {
   ChevronRight,
   Gauge,
   Pencil,
+  Bell,
 } from 'lucide-react';
 import { copyToClipboard } from '../utils/format.ts';
 import { APP_VERSION, CHANGELOG } from '../utils/changelog.ts';
@@ -61,6 +62,8 @@ interface NavbarProps {
   onToggleVideoDraw?: (enabled: boolean) => void;
   videoDrawColor?: string;
   onChangeVideoDrawColor?: (color: string) => void;
+  chatSoundEnabled?: boolean;
+  onToggleChatSound?: (enabled: boolean) => void;
   onOpenMechanics?: (tab?: MechanicsTabId) => void;
   onOpenSpeedtest?: () => void;
 }
@@ -98,6 +101,8 @@ export const Navbar: React.FC<NavbarProps> = ({
   onToggleVideoDraw,
   videoDrawColor = '#f43f5e',
   onChangeVideoDrawColor,
+  chatSoundEnabled = true,
+  onToggleChatSound,
   onOpenMechanics,
   onOpenSpeedtest,
 }) => {
@@ -484,6 +489,35 @@ export const Navbar: React.FC<NavbarProps> = ({
                       </div>
                     </div>
                   )}
+                </div>
+              )}
+
+              {/* Chat Notification Sound Toggle (on by default) */}
+              {onToggleChatSound && (
+                <div className="pt-2.5 border-t border-neutral-800 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Bell className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    <div className="min-w-0">
+                      <div className="text-[11px] font-medium text-neutral-200 leading-tight">
+                        Звук сообщений в чате
+                      </div>
+                      <div className="text-[10px] text-neutral-500 leading-tight mt-0.5">
+                        Короткий сигнал при новом сообщении
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={chatSoundEnabled}
+                    onClick={() => onToggleChatSound(!chatSoundEnabled)}
+                    className={`w-9 h-5 rounded-full transition-colors p-0.5 shrink-0 cursor-pointer flex items-center ${
+                      chatSoundEnabled ? 'bg-rose-600 justify-end' : 'bg-neutral-800 border border-neutral-700 justify-start'
+                    }`}
+                    title={chatSoundEnabled ? 'Выключить звук чата' : 'Включить звук чата'}
+                  >
+                    <span className="w-4 h-4 rounded-full bg-white shadow-sm block" />
+                  </button>
                 </div>
               )}
 

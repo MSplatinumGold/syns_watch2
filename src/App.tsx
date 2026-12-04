@@ -40,6 +40,7 @@ import {
 import { formatBytes } from './utils/format.ts';
 import { applyUiTheme, getSavedUiTheme, type UiThemeId } from './utils/themes.ts';
 import type { MechanicsTabId } from './utils/mechanics.ts';
+import { initChatSoundUnlock, playChatNotificationSound } from './utils/chatSound.ts';
 import {
   MessageSquare,
   Film,
@@ -92,6 +93,16 @@ export default function App() {
       return '#f43f5e';
     }
   });
+  const [chatSoundEnabled, setChatSoundEnabled] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('watchparty_chat_sound');
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
+    }
+  });
+  const chatSoundEnabledRef = useRef<boolean>(chatSoundEnabled);
+  chatSoundEnabledRef.current = chatSoundEnabled;
   const [mechanicsModal, setMechanicsModal] = useState<{ open: boolean; tab: MechanicsTabId }>({
     open: false,
     tab: 'player',
@@ -209,6 +220,17 @@ export default function App() {
       localStorage.setItem('watchparty_draw_color', videoDrawColor);
     } catch {}
   }, [videoDrawColor]);
+
+  // Persist chat notification sound preference & unlock Web Audio on first gesture
+  useEffect(() => {
+    try {
+      localStorage.setItem('watchparty_chat_sound', String(chatSoundEnabled));
+    } catch {}
+  }, [chatSoundEnabled]);
+
+  useEffect(() => {
+    return initChatSoundUnlock();
+  }, []);
 
   const handleP2PTrackCompleted = useCallback(
     (track: PlaylistItem, file: File) => {
@@ -720,6 +742,14 @@ export default function App() {
       }
 
       setMessages((prev) => [...prev, message].slice(-250));
+
+      if (
+        chatSoundEnabledRef.current &&
+        message.type !== 'system' &&
+        message.userId !== socket.id
+      ) {
+        playChatNotificationSound();
+      }
 
       if (message.type === 'message') {
         if (typingTimers[message.userId]) {
@@ -1661,6 +1691,11 @@ export default function App() {
         onToggleVideoDraw={setVideoDrawEnabled}
         videoDrawColor={videoDrawColor}
         onChangeVideoDrawColor={setVideoDrawColor}
+        chatSoundEnabled={chatSoundEnabled}
+        onToggleChatSound={(enabled) => {
+          setChatSoundEnabled(enabled);
+          if (enabled) playChatNotificationSound(true);
+        }}
         onChangeNickname={handleChangeNickname}
         onLeaveRoom={handleLeaveRoom}
         onCloseRoom={handleCloseRoom}
