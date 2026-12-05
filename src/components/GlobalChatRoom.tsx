@@ -14,6 +14,11 @@ import {
   Music,
   ChevronDown,
   ChevronUp,
+  Copy,
+  Check,
+  LogOut,
+  KeyRound,
+  Plus,
 } from 'lucide-react';
 import type {
   AppUserPresence,
@@ -21,7 +26,7 @@ import type {
   ChatReplyRef,
   NetworkConnectionMode,
 } from '../types/watchparty.ts';
-import { formatBytes } from '../utils/format.ts';
+import { copyToClipboard, formatBytes } from '../utils/format.ts';
 import { STICKER_PACKS } from '../utils/stickers.ts';
 import {
   compressImageForChat,
@@ -30,7 +35,7 @@ import {
   registerLocalChatMedia,
 } from '../utils/mediaCache.ts';
 import { StickerAsset } from './StickerAsset.tsx';
-import { resolveServerUrl } from '../utils/serverConfig.ts';
+import { resolveServerUrl, setNetworkConnectionMode } from '../utils/serverConfig.ts';
 
 const MAX_CHAT_MEDIA_BYTES = 10 * 1024 * 1024;
 
@@ -41,6 +46,10 @@ interface GlobalChatRoomProps {
   selfLanGroupHash: string;
   networkMode: NetworkConnectionMode;
   isConnected: boolean;
+  chatRoomSession: { roomKey: string; code: string | null; isLan: boolean } | null;
+  onCreateCodeRoom: () => void;
+  onJoinCodeRoom: (code: string) => void;
+  onLeaveChatRoom: () => void;
   onSendMessage: (text: string, replyTo?: ChatReplyRef, stickerId?: string) => void;
   onDeleteMessage: (messageId: string) => void;
   onLocalMediaMessageSent: (message: ChatMessage) => void;
@@ -94,11 +103,18 @@ export const GlobalChatRoom: React.FC<GlobalChatRoomProps> = ({
   selfLanGroupHash,
   networkMode,
   isConnected,
+  chatRoomSession,
+  onCreateCodeRoom,
+  onJoinCodeRoom,
+  onLeaveChatRoom,
   onSendMessage,
   onDeleteMessage,
   onLocalMediaMessageSent,
 }) => {
   const [inputText, setInputText] = useState('');
+  const [codeInput, setCodeInput] = useState('');
+  const [codeError, setCodeError] = useState('');
+  const [copiedCode, setCopiedCode] = useState(false);
   const [showStickers, setShowStickers] = useState(false);
   const [activeStickerPackId, setActiveStickerPackId] = useState(STICKER_PACKS[0]?.id || 'animals');
   const [replyingTo, setReplyingTo] = useState<ChatReplyRef | null>(null);
@@ -246,15 +262,126 @@ export const GlobalChatRoom: React.FC<GlobalChatRoomProps> = ({
   };
 
   const activePack = STICKER_PACKS.find((p) => p.id === activeStickerPackId) || STICKER_PACKS[0];
-  const visibleUsers =
-    networkMode === 'lan'
-      ? onlineUsers.filter((u) => !selfLanGroupHash || u.lanGroupHash === selfLanGroupHash)
-      : onlineUsers;
+  const visibleUsers = onlineUsers;
 
   const formatTimeLabel = (ts: number) => {
     const d = new Date(ts);
     return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   };
+
+  const handleCopyCode = async () => {
+    if (!chatRoomSession?.code) return;
+    const ok = await copyToClipboard(chatRoomSession.code);
+    if (ok) {
+      setCopiedCode(true);
+      setTimeout(() => setCopiedCode(false), 1800);
+    }
+  };
+
+  const handleJoinCodeSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const digits = codeInput.replace(/\D/g, '').slice(0, 4);
+    if (digits.length !== 4) {
+      setCodeError('Введите ровно 4 цифры кода');
+      return;
+    }
+    setCodeError('');
+    onJoinCodeRoom(digits);
+    setCodeInput('');
+  };
+
+  // In Host/Internet mode: prompt for 4-digit room code before entering chat
+  if (networkMode === 'host' && (!chatRoomSession || chatRoomSession.isLan)) {
+    return (
+      <div className="flex-1 min-h-0 flex items-center justify-center p-4 pb-[calc(1rem+var(--safe-bottom))] overflow-y-auto">
+        <div className="w-full max-w-md bg-neutral-900 border border-neutral-800 rounded-3xl p-5 sm:p-6 shadow-2xl space-y-5">
+          {/* Network Mode Quick Switch */}
+          <div className="flex p-1 bg-neutral-950 rounded-xl border border-neutral-800">
+            <button
+              type="button"
+              onClick={() => setNetworkConnectionMode('host')}
+              className="flex-1 min-h-[38px] py-1.5 px-2 text-xs font-semibold rounded-lg bg-neutral-800 text-white shadow flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              <Globe className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+              <span>Через хост (код)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setNetworkConnectionMode('lan')}
+              className="flex-1 min-h-[38px] py-1.5 px-2 text-xs font-semibold rounded-lg text-neutral-400 hover:text-white flex items-center justify-center gap-1.5 cursor-pointer transition"
+            >
+              <Wifi className="w-3.5 h-3.5 shrink-0" />
+              <span>Локальная сеть (без кода)</span>
+            </button>
+          </div>
+
+          <div className="space-y-1">
+            <h2 className="text-base font-bold text-white flex items-center gap-2">
+              <KeyRound className="w-4 h-4 text-rose-400" />
+              <span>Чат через интернет</span>
+            </h2>
+            <p className="text-xs text-neutral-400 leading-relaxed">
+              Создайте новый чат с кодом из 4 цифр или введите код, чтобы подключиться к собеседникам.
+            </p>
+          </div>
+
+          <button
+            type="button"
+            onClick={onCreateCodeRoom}
+            disabled={!isConnected}
+            className="w-full min-h-[44px] py-2.5 px-4 rounded-xl bg-gradient-to-r from-rose-600 to-amber-500 hover:from-rose-500 hover:to-amber-400 disabled:opacity-45 text-white text-sm font-semibold flex items-center justify-center gap-2 transition cursor-pointer shadow-lg shadow-rose-600/25"
+          >
+            <Plus className="w-4 h-4" />
+            <span>Создать чат (4 цифры)</span>
+          </button>
+
+          <div className="flex items-center gap-3 text-[11px] text-neutral-500">
+            <span className="h-px flex-1 bg-neutral-800" />
+            <span>или войдите по коду</span>
+            <span className="h-px flex-1 bg-neutral-800" />
+          </div>
+
+          <form onSubmit={handleJoinCodeSubmit} className="space-y-2.5">
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                inputMode="numeric"
+                pattern="[0-9]*"
+                maxLength={4}
+                value={codeInput}
+                onChange={(e) => {
+                  setCodeInput(e.target.value.replace(/\D/g, '').slice(0, 4));
+                  setCodeError('');
+                }}
+                placeholder="Код (4 цифры)"
+                className="flex-1 min-w-0 min-h-[44px] bg-neutral-950 border border-neutral-700 focus:border-rose-500 rounded-xl px-3.5 py-2 text-base font-mono tracking-[0.25em] text-center text-white placeholder:tracking-normal placeholder:text-xs placeholder-neutral-500 outline-none transition"
+              />
+              <button
+                type="submit"
+                disabled={!isConnected || codeInput.length !== 4}
+                className="min-h-[44px] px-5 rounded-xl bg-neutral-800 hover:bg-neutral-700 disabled:opacity-45 border border-neutral-700 text-white text-sm font-semibold transition cursor-pointer shrink-0"
+              >
+                Войти
+              </button>
+            </div>
+            {codeError && <p className="text-xs text-rose-400">{codeError}</p>}
+          </form>
+        </div>
+      </div>
+    );
+  }
+
+  // Waiting for auto-join in LAN mode
+  if (!chatRoomSession) {
+    return (
+      <div className="flex-1 min-h-0 flex items-center justify-center p-4">
+        <div className="flex items-center gap-2.5 px-4 py-3 rounded-2xl bg-neutral-900 border border-neutral-800 text-xs text-neutral-300">
+          <Loader2 className="w-4 h-4 text-emerald-400 animate-spin shrink-0" />
+          <span>Подключаемся к локальному чату Wi-Fi (без кода)...</span>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="flex-1 min-h-0 flex flex-col lg:flex-row gap-3 p-2 md:p-3 overflow-hidden">
@@ -283,31 +410,64 @@ export const GlobalChatRoom: React.FC<GlobalChatRoomProps> = ({
       {/* Main Global Chat Column */}
       <section className="flex-1 min-w-0 min-h-0 bg-neutral-900 border border-neutral-800 rounded-2xl flex flex-col overflow-hidden shadow-xl">
         {/* Top info bar */}
-        <div className="px-3.5 py-2.5 bg-neutral-950/80 border-b border-neutral-800 flex items-center justify-between gap-2 shrink-0">
+        <div className="px-3.5 py-2.5 bg-neutral-950/80 border-b border-neutral-800 flex items-center justify-between gap-2 shrink-0 flex-wrap">
           <div className="min-w-0">
-            <h2 className="text-sm font-semibold text-white truncate">
-              Общий чат приложения
-            </h2>
-            <p className="text-[11px] text-neutral-400 truncate">
-              {networkMode === 'lan'
-                ? 'Режим локальной сети · хранится до 100 последних сообщений в памяти'
-                : 'Все подключённые к хосту · до 100 последних сообщений в памяти'}
+            <div className="flex items-center gap-2 flex-wrap">
+              <h2 className="text-sm font-semibold text-white truncate">
+                {chatRoomSession.isLan ? 'Чат в локальной сети' : 'Чат по коду'}
+              </h2>
+              {chatRoomSession.code ? (
+                <div className="inline-flex items-center gap-1 bg-neutral-900 border border-neutral-700 rounded-full pl-2.5 pr-1 py-0.5 text-xs font-mono">
+                  <span className="text-neutral-400 text-[11px]">Код:</span>
+                  <strong className="text-rose-300 tracking-widest">{chatRoomSession.code}</strong>
+                  <button
+                    type="button"
+                    onClick={handleCopyCode}
+                    className="p-1 rounded-full hover:bg-neutral-800 text-neutral-400 hover:text-white cursor-pointer"
+                    title="Скопировать код чата"
+                  >
+                    {copiedCode ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                  </button>
+                </div>
+              ) : (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-[11px] font-medium text-emerald-300">
+                  <Wifi className="w-3 h-3" />
+                  <span>Без кода</span>
+                </span>
+              )}
+            </div>
+            <p className="text-[11px] text-neutral-400 truncate mt-0.5">
+              До 100 последних сообщений в памяти · стикеры и медиа до 10 МБ
             </p>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setShowMobileUsers((prev) => !prev)}
-            className="lg:hidden min-h-[38px] px-2.5 py-1 rounded-xl bg-neutral-900 border border-neutral-800 text-xs text-neutral-200 flex items-center gap-1.5 cursor-pointer shrink-0"
-          >
-            <Users className="w-3.5 h-3.5 text-emerald-400" />
-            <span className="font-mono tabular-nums">{visibleUsers.length}</span>
-            {showMobileUsers ? (
-              <ChevronUp className="w-3.5 h-3.5 text-neutral-400" />
-            ) : (
-              <ChevronDown className="w-3.5 h-3.5 text-neutral-400" />
+          <div className="flex items-center gap-1.5 shrink-0">
+            {!chatRoomSession.isLan && (
+              <button
+                type="button"
+                onClick={onLeaveChatRoom}
+                className="min-h-[38px] px-2.5 py-1 rounded-xl bg-neutral-900 hover:bg-neutral-800 border border-neutral-800 text-xs text-neutral-300 hover:text-white flex items-center gap-1.5 cursor-pointer transition"
+                title="Выйти и ввести другой код"
+              >
+                <LogOut className="w-3.5 h-3.5 text-rose-400" />
+                <span className="hidden sm:inline">Сменить код</span>
+              </button>
             )}
-          </button>
+
+            <button
+              type="button"
+              onClick={() => setShowMobileUsers((prev) => !prev)}
+              className="lg:hidden min-h-[38px] px-2.5 py-1 rounded-xl bg-neutral-900 border border-neutral-800 text-xs text-neutral-200 flex items-center gap-1.5 cursor-pointer shrink-0"
+            >
+              <Users className="w-3.5 h-3.5 text-emerald-400" />
+              <span className="font-mono tabular-nums">{visibleUsers.length}</span>
+              {showMobileUsers ? (
+                <ChevronUp className="w-3.5 h-3.5 text-neutral-400" />
+              ) : (
+                <ChevronDown className="w-3.5 h-3.5 text-neutral-400" />
+              )}
+            </button>
+          </div>
         </div>
 
         {/* Collapsible Mobile Online Users Drawer */}

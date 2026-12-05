@@ -26,6 +26,7 @@ import {
   ChevronDown,
   Film,
   Share2,
+  Wifi,
 } from 'lucide-react';
 import { copyToClipboard } from '../utils/format.ts';
 import { APP_VERSION, CHANGELOG } from '../utils/changelog.ts';
@@ -294,7 +295,7 @@ export const Navbar: React.FC<NavbarProps> = ({
           ) : (
             <div className="flex items-center gap-1.5 px-2 py-1 rounded-lg bg-neutral-900/70 border border-neutral-800/80 text-xs font-semibold text-neutral-200 whitespace-nowrap">
               <span className={`w-2 h-2 rounded-full shrink-0 ${isConnected ? 'bg-rose-500' : 'bg-neutral-500'}`} />
-              <span>SyncWatch</span>
+              <span className={roomId ? 'hidden sm:inline' : ''}>SyncWatch</span>
             </div>
           )}
         </div>
@@ -304,38 +305,105 @@ export const Navbar: React.FC<NavbarProps> = ({
           {appTabsNav}
         </div>
 
-        {/* Mobile quick Room ID pill if in a video room */}
+        {/* Mobile quick Room ID pill (4-digit code or LAN Wi-Fi badge) + Draw checkbox */}
         {roomId && (
-          <div className="flex md:hidden items-center bg-neutral-900 border border-neutral-800 rounded-full pl-2.5 pr-1 py-0.5 min-w-0">
-            <div className="flex items-center gap-1.5 text-xs font-mono text-neutral-300">
-              <Radio className={`w-3 h-3 shrink-0 ${isConnected ? 'text-rose-500 animate-pulse' : 'text-neutral-500'}`} />
-              <strong className="text-white tracking-wider uppercase text-[11px]">{roomId}</strong>
-            </div>
-            <button
-              onClick={handleCopyLink}
-              className="ml-1 p-1 rounded-full hover:bg-neutral-800 text-neutral-400 hover:text-white transition cursor-pointer"
-              title="Скопировать ссылку на комнату"
-            >
-              {copied ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
-            </button>
+          <div className="flex md:hidden items-center gap-1.5 min-w-0">
+            {roomId.startsWith('lan-') ? (
+              <div className="flex items-center gap-1.5 bg-neutral-900 border border-emerald-500/30 rounded-full px-2.5 py-1 text-[11px] font-medium text-emerald-200 min-w-0">
+                <Wifi className={`w-3 h-3 shrink-0 ${isConnected ? 'text-emerald-400' : 'text-neutral-500'}`} />
+                <span className="truncate">Wi-Fi</span>
+              </div>
+            ) : (
+              <div className="flex items-center bg-neutral-900 border border-neutral-800 rounded-full pl-2.5 pr-1 py-0.5 min-w-0">
+                <div className="flex items-center gap-1.5 text-xs font-mono text-neutral-300">
+                  <Radio className={`w-3 h-3 shrink-0 ${isConnected ? 'text-rose-500 animate-pulse' : 'text-neutral-500'}`} />
+                  <strong className="text-white tracking-wider uppercase text-[11px]">{roomId}</strong>
+                </div>
+                <button
+                  onClick={handleCopyLink}
+                  className="ml-1 p-1 rounded-full hover:bg-neutral-800 text-neutral-400 hover:text-white transition cursor-pointer"
+                  title="Скопировать ссылку на комнату"
+                >
+                  {copied ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                </button>
+              </div>
+            )}
+
+            {onToggleVideoDraw && (
+              <label
+                className={`flex items-center gap-1 px-2 py-1 rounded-full border text-[11px] font-medium cursor-pointer select-none transition shrink-0 ${
+                  videoDrawEnabled
+                    ? 'bg-rose-500/15 border-rose-500/50 text-white shadow-sm'
+                    : 'bg-neutral-900 hover:bg-neutral-800 border-neutral-800 text-neutral-300'
+                }`}
+                title="Рисовать на видео"
+              >
+                <input
+                  type="checkbox"
+                  checked={videoDrawEnabled}
+                  onChange={(e) => onToggleVideoDraw(e.target.checked)}
+                  className="w-3.5 h-3.5 rounded accent-rose-500 cursor-pointer shrink-0"
+                />
+                <Pencil
+                  className="w-3 h-3 shrink-0"
+                  style={videoDrawEnabled ? { color: videoDrawColor } : undefined}
+                />
+                <span>Рисовать</span>
+              </label>
+            )}
           </div>
         )}
 
-        {/* Right: Room ID (desktop), Online Count, Speedtest & Settings Menu */}
+        {/* Right: Room ID (desktop), Draw checkbox, Online Count, Speedtest & Settings Menu */}
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           {roomId && (
-            <div className="hidden md:flex items-center bg-neutral-900 border border-neutral-800 rounded-full pl-2.5 pr-1 py-1">
-              <div className="flex items-center gap-1.5 text-xs font-mono text-neutral-300">
-                <Radio className={`w-3 h-3 shrink-0 ${isConnected ? 'text-rose-500 animate-pulse' : 'text-neutral-500'}`} />
-                <strong className="text-white tracking-wider uppercase text-xs">{roomId}</strong>
-              </div>
-              <button
-                onClick={handleCopyLink}
-                className="ml-1 p-1 rounded-full hover:bg-neutral-800 text-neutral-400 hover:text-white transition cursor-pointer"
-                title="Скопировать ссылку на комнату"
-              >
-                {copied ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
-              </button>
+            <div className="hidden md:flex items-center gap-1.5">
+              {roomId.startsWith('lan-') ? (
+                <div
+                  className="flex items-center gap-1.5 bg-neutral-900 border border-emerald-500/30 rounded-full px-3 py-1 text-xs font-medium text-emerald-200"
+                  title="Локальная сеть без кода"
+                >
+                  <Wifi className={`w-3.5 h-3.5 shrink-0 ${isConnected ? 'text-emerald-400' : 'text-neutral-500'}`} />
+                  <span>Локальная сеть</span>
+                </div>
+              ) : (
+                <div className="flex items-center bg-neutral-900 border border-neutral-800 rounded-full pl-2.5 pr-1 py-1">
+                  <div className="flex items-center gap-1.5 text-xs font-mono text-neutral-300">
+                    <Radio className={`w-3 h-3 shrink-0 ${isConnected ? 'text-rose-500 animate-pulse' : 'text-neutral-500'}`} />
+                    <strong className="text-white tracking-wider uppercase text-xs">{roomId}</strong>
+                  </div>
+                  <button
+                    onClick={handleCopyLink}
+                    className="ml-1 p-1 rounded-full hover:bg-neutral-800 text-neutral-400 hover:text-white transition cursor-pointer"
+                    title="Скопировать ссылку на комнату"
+                  >
+                    {copied ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                  </button>
+                </div>
+              )}
+
+              {onToggleVideoDraw && (
+                <label
+                  className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-xs font-medium cursor-pointer select-none transition shrink-0 ${
+                    videoDrawEnabled
+                      ? 'bg-rose-500/15 border-rose-500/50 text-white shadow-sm'
+                      : 'bg-neutral-900 hover:bg-neutral-800 border-neutral-800 text-neutral-300 hover:text-white'
+                  }`}
+                  title="Включить или выключить рисование на видео"
+                >
+                  <input
+                    type="checkbox"
+                    checked={videoDrawEnabled}
+                    onChange={(e) => onToggleVideoDraw(e.target.checked)}
+                    className="w-3.5 h-3.5 rounded accent-rose-500 cursor-pointer shrink-0"
+                  />
+                  <Pencil
+                    className="w-3 h-3 shrink-0"
+                    style={videoDrawEnabled ? { color: videoDrawColor } : undefined}
+                  />
+                  <span>Рисовать</span>
+                </label>
+              )}
             </div>
           )}
 

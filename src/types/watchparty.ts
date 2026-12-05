@@ -201,7 +201,16 @@ export interface ClientToServerEvents {
   'global_p2p:offer': (payload: GlobalP2POfferPayload & { targetUserIds: string[] }) => void;
   'global_p2p:decision': (payload: GlobalP2PDecisionPayload & { targetUserId: string }) => void;
   'global_p2p:signal': (payload: P2PSignalPayload & { targetUserId: string; transferId: string }) => void;
+  'chat_room:create': () => void;
+  'chat_room:join': (payload: { code: string }) => void;
+  'chat_room:join_lan': () => void;
+  'chat_room:leave': () => void;
+  'p2p_room:create': () => void;
+  'p2p_room:join': (payload: { code: string }) => void;
+  'p2p_room:join_lan': () => void;
+  'p2p_room:leave': () => void;
   'room:join': (payload: { roomId: string; nickname: string; hostToken?: string }) => void;
+  'room:join_lan': (payload: { nickname: string; hostToken?: string }) => void;
   'room:leave': () => void;
   'user:change_nickname': (payload: { nickname: string }) => void;
   'user:set_prefix': (payload: { targetUserId: string; prefix: string }) => void;
@@ -258,6 +267,23 @@ export interface ServerToClientEvents {
     globalChatHistory: ChatMessage[];
   }) => void;
   'app:users_updated': (payload: { users: AppUserPresence[] }) => void;
+  'chat_room:joined': (payload: {
+    roomKey: string;
+    code: string | null;
+    isLan: boolean;
+    history: ChatMessage[];
+    users: AppUserPresence[];
+  }) => void;
+  'chat_room:left': () => void;
+  'chat_room:users_updated': (payload: { users: AppUserPresence[] }) => void;
+  'p2p_room:joined': (payload: {
+    roomKey: string;
+    code: string | null;
+    isLan: boolean;
+    users: AppUserPresence[];
+  }) => void;
+  'p2p_room:left': () => void;
+  'p2p_room:users_updated': (payload: { users: AppUserPresence[] }) => void;
   'global_chat:message': (message: ChatMessage) => void;
   'global_chat:deleted': (payload: { messageId: string }) => void;
   'global_chat:media_pruned': (payload: { deletedMediaIds: string[] }) => void;

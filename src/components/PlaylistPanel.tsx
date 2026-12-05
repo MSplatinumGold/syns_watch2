@@ -460,7 +460,7 @@ export const PlaylistPanel: React.FC<PlaylistPanelProps> = ({
 
   // File Picker Handler (Concurrent Chunked Upload with Sequential Multi-File Queue)
   const handleFiles = (files: FileList | null) => {
-    if (!files || files.length === 0 || !isHost) return;
+    if (!files || files.length === 0) return;
 
     const selectedFiles = Array.from(files);
     const hasUnsafeCodec = selectedFiles.some((f) => {
@@ -570,7 +570,7 @@ export const PlaylistPanel: React.FC<PlaylistPanelProps> = ({
 
   // Move item up
   const handleMoveUp = (index: number) => {
-    if (index <= 0 || !isHost) return;
+    if (index <= 0) return;
     const newItems = [...playlist];
     const temp = newItems[index];
     newItems[index] = newItems[index - 1];
@@ -580,7 +580,7 @@ export const PlaylistPanel: React.FC<PlaylistPanelProps> = ({
 
   // Move item down
   const handleMoveDown = (index: number) => {
-    if (index >= playlist.length - 1 || !isHost) return;
+    if (index >= playlist.length - 1) return;
     const newItems = [...playlist];
     const temp = newItems[index];
     newItems[index] = newItems[index + 1];
@@ -600,54 +600,52 @@ export const PlaylistPanel: React.FC<PlaylistPanelProps> = ({
           </span>
         </div>
 
-        {isHost && (
-          <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() =>
+              setUploadConcurrency((prev) => (prev === 4 ? 2 : prev === 2 ? 1 : 4))
+            }
+            className="px-2 py-1 rounded-lg bg-neutral-900 hover:bg-neutral-800 border border-neutral-800 text-[11px] font-mono tabular-nums text-neutral-300 hover:text-white transition cursor-pointer"
+            title="Число параллельных потоков при загрузке видео (4 потока быстрее при пинге 200-300+ мс; 1-2 потока стабильнее через жёсткий прокси)"
+          >
+            {uploadConcurrency === 1
+              ? '1 поток'
+              : uploadConcurrency === 2
+              ? '2 потока'
+              : '4 потока'}
+          </button>
+          {onAddP2PTracks && (
             <button
               type="button"
-              onClick={() =>
-                setUploadConcurrency((prev) => (prev === 4 ? 2 : prev === 2 ? 1 : 4))
-              }
-              className="px-2 py-1 rounded-lg bg-neutral-900 hover:bg-neutral-800 border border-neutral-800 text-[11px] font-mono tabular-nums text-neutral-300 hover:text-white transition cursor-pointer"
-              title="Число параллельных потоков при загрузке видео (4 потока быстрее при пинге 200-300+ мс; 1-2 потока стабильнее через жёсткий прокси)"
+              onClick={() => p2pAddInputRef.current?.click()}
+              className="px-2 py-1 bg-emerald-600/20 hover:bg-emerald-600/35 text-emerald-200 border border-emerald-500/40 rounded-lg text-xs font-semibold flex items-center gap-1 transition cursor-pointer"
+              title="Раздать видео напрямую друзьям (P2P-сеть без нагрузки на сервер)"
             >
-              {uploadConcurrency === 1
-                ? '1 поток'
-                : uploadConcurrency === 2
-                ? '2 потока'
-                : '4 потока'}
+              <Share2 className="w-3.5 h-3.5 text-emerald-400" />
+              <span className="hidden sm:inline">P2P</span>
             </button>
-            {onAddP2PTracks && (
-              <button
-                type="button"
-                onClick={() => p2pAddInputRef.current?.click()}
-                className="px-2 py-1 bg-emerald-600/20 hover:bg-emerald-600/35 text-emerald-200 border border-emerald-500/40 rounded-lg text-xs font-semibold flex items-center gap-1 transition cursor-pointer"
-                title="Раздать видео напрямую друзьям (P2P-сеть без нагрузки на сервер)"
-              >
-                <Share2 className="w-3.5 h-3.5 text-emerald-400" />
-                <span className="hidden sm:inline">P2P</span>
-              </button>
-            )}
-            {onAddLocalTracks && (
-              <button
-                type="button"
-                onClick={() => localAddInputRef.current?.click()}
-                className="px-2 py-1 bg-sky-600/20 hover:bg-sky-600/35 text-sky-200 border border-sky-500/40 rounded-lg text-xs font-semibold flex items-center gap-1 transition cursor-pointer"
-                title="Добавить видео БЕЗ загрузки на сервер (у каждого участника должна быть своя копия файла)"
-              >
-                <HardDrive className="w-3.5 h-3.5 text-sky-400" />
-                <span className="hidden sm:inline">Локально</span>
-              </button>
-            )}
+          )}
+          {onAddLocalTracks && (
             <button
-              onClick={() => fileInputRef.current?.click()}
-              className="px-2.5 py-1 bg-rose-600 hover:bg-rose-500 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 transition shadow cursor-pointer"
-              title={upload ? 'Добавить еще файлы в очередь загрузки' : 'Загрузить один или несколько видеофайлов на сервер'}
+              type="button"
+              onClick={() => localAddInputRef.current?.click()}
+              className="px-2 py-1 bg-sky-600/20 hover:bg-sky-600/35 text-sky-200 border border-sky-500/40 rounded-lg text-xs font-semibold flex items-center gap-1 transition cursor-pointer"
+              title="Добавить видео БЕЗ загрузки на сервер (у каждого участника должна быть своя копия файла)"
             >
-              <UploadCloud className="w-3.5 h-3.5" />
-              <span>{upload ? 'Добавить' : 'Загрузить'}</span>
+              <HardDrive className="w-3.5 h-3.5 text-sky-400" />
+              <span className="hidden sm:inline">Локально</span>
             </button>
-          </div>
-        )}
+          )}
+          <button
+            onClick={() => fileInputRef.current?.click()}
+            className="px-2.5 py-1 bg-rose-600 hover:bg-rose-500 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 transition shadow cursor-pointer"
+            title={upload ? 'Добавить еще файлы в очередь загрузки' : 'Загрузить один или несколько видеофайлов на сервер'}
+          >
+            <UploadCloud className="w-3.5 h-3.5" />
+            <span>{upload ? 'Добавить' : 'Загрузить'}</span>
+          </button>
+        </div>
       </div>
 
       <input
@@ -875,41 +873,37 @@ export const PlaylistPanel: React.FC<PlaylistPanelProps> = ({
             </div>
             <p className="text-sm font-medium text-neutral-200">Файлов пока нет</p>
             <p className="text-xs text-neutral-500 mt-1 max-w-xs">
-              {isHost
-                ? 'Загрузите видеофайл с устройства, чтобы начать совместный просмотр.'
-                : 'Ожидайте, пока хост добавит видео в очередь.'}
+              Загрузите видеофайл с устройства или добавьте трек по P2P, чтобы начать совместный просмотр.
             </p>
 
-            {isHost && (
-              <div className="mt-4 flex flex-col gap-2 w-full max-w-xs">
+            <div className="mt-4 flex flex-col gap-2 w-full max-w-xs">
+              <button
+                onClick={() => fileInputRef.current?.click()}
+                className="w-full py-2 px-3 bg-rose-600 hover:bg-rose-500 text-white rounded-xl text-xs font-semibold flex items-center justify-center gap-2 transition shadow cursor-pointer"
+              >
+                <UploadCloud className="w-4 h-4" /> Загрузить на сервер
+              </button>
+              {onAddP2PTracks && (
                 <button
-                  onClick={() => fileInputRef.current?.click()}
-                  className="w-full py-2 px-3 bg-rose-600 hover:bg-rose-500 text-white rounded-xl text-xs font-semibold flex items-center justify-center gap-2 transition shadow cursor-pointer"
+                  type="button"
+                  onClick={() => p2pAddInputRef.current?.click()}
+                  className="w-full py-2 px-3 bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-200 border border-emerald-500/40 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 transition cursor-pointer"
+                  title="Прямая передача между браузерами (P2P-рой без нагрузки на сервер)"
                 >
-                  <UploadCloud className="w-4 h-4" /> Загрузить на сервер
+                  <Share2 className="w-4 h-4 text-emerald-400" /> Раздать по P2P (без сервера)
                 </button>
-                {onAddP2PTracks && (
-                  <button
-                    type="button"
-                    onClick={() => p2pAddInputRef.current?.click()}
-                    className="w-full py-2 px-3 bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-200 border border-emerald-500/40 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 transition cursor-pointer"
-                    title="Прямая передача между браузерами (P2P-рой без нагрузки на сервер)"
-                  >
-                    <Share2 className="w-4 h-4 text-emerald-400" /> Раздать по P2P (без сервера)
-                  </button>
-                )}
-                {onAddLocalTracks && (
-                  <button
-                    type="button"
-                    onClick={() => localAddInputRef.current?.click()}
-                    className="w-full py-2 px-3 bg-sky-600/20 hover:bg-sky-600/30 text-sky-200 border border-sky-500/40 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 transition cursor-pointer"
-                    title="Если у всех друзей уже есть копия файла — 0 МБ загрузки на сервер"
-                  >
-                    <HardDrive className="w-4 h-4 text-sky-400" /> Добавить локально (0 МБ трафика)
-                  </button>
-                )}
-              </div>
-            )}
+              )}
+              {onAddLocalTracks && (
+                <button
+                  type="button"
+                  onClick={() => localAddInputRef.current?.click()}
+                  className="w-full py-2 px-3 bg-sky-600/20 hover:bg-sky-600/30 text-sky-200 border border-sky-500/40 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 transition cursor-pointer"
+                  title="Если у всех друзей уже есть копия файла — 0 МБ загрузки на сервер"
+                >
+                  <HardDrive className="w-4 h-4 text-sky-400" /> Добавить локально (0 МБ трафика)
+                </button>
+              )}
+            </div>
           </div>
         ) : (
           playlist.map((item, index) => {
@@ -954,28 +948,24 @@ export const PlaylistPanel: React.FC<PlaylistPanelProps> = ({
                 {/* Left: Track Index & Play indicator */}
                 <div className="flex items-center gap-2.5 min-w-0 flex-1">
                   <div
-                    onClick={() => isHost && onChangeTrack(index)}
+                    onClick={() => onChangeTrack(index)}
                     className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 text-xs font-mono tabular-nums font-medium transition ${
                       isPlayingThis
                         ? 'bg-rose-600 text-white shadow-sm'
-                        : isHost
-                        ? 'bg-neutral-800 text-neutral-400 group-hover:bg-neutral-700 group-hover:text-white cursor-pointer'
-                        : 'bg-neutral-800 text-neutral-500'
+                        : 'bg-neutral-800 text-neutral-400 group-hover:bg-neutral-700 group-hover:text-white cursor-pointer'
                     }`}
-                    title={isHost ? 'Включить этот трек' : undefined}
+                    title="Включить этот трек"
                   >
                     {isPlayingThis ? <Play className="w-3.5 h-3.5 fill-white" /> : index + 1}
                   </div>
 
                   <div className="min-w-0 flex-1">
                     <p
-                      onClick={() => isHost && onChangeTrack(index)}
+                      onClick={() => onChangeTrack(index)}
                       className={`text-xs font-medium truncate ${
                         isPlayingThis
                           ? 'text-white font-semibold'
-                          : isHost
-                          ? 'text-neutral-300 hover:text-white cursor-pointer'
-                          : 'text-neutral-400'
+                          : 'text-neutral-300 hover:text-white cursor-pointer'
                       }`}
                       title={item.originalName}
                     >
@@ -1127,34 +1117,32 @@ export const PlaylistPanel: React.FC<PlaylistPanelProps> = ({
                   </div>
                 </div>
 
-                {/* Right: Actions for host */}
-                {isHost && (
-                  <div className="flex items-center gap-1 opacity-80 group-hover:opacity-100 transition">
-                    <button
-                      onClick={() => handleMoveUp(index)}
-                      disabled={index === 0}
-                      className="p-1 rounded hover:bg-neutral-700 disabled:opacity-30 text-neutral-400 hover:text-white transition cursor-pointer"
-                      title="Поднять выше"
-                    >
-                      <ChevronUp className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      onClick={() => handleMoveDown(index)}
-                      disabled={index === playlist.length - 1}
-                      className="p-1 rounded hover:bg-neutral-700 disabled:opacity-30 text-neutral-400 hover:text-white transition cursor-pointer"
-                      title="Опустить ниже"
-                    >
-                      <ChevronDown className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      onClick={() => onDeleteTrack(item.id)}
-                      className="p-1 rounded hover:bg-rose-900/50 text-neutral-400 hover:text-rose-400 transition cursor-pointer ml-1"
-                      title="Удалить из плейлиста"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                )}
+                {/* Right: Track reorder & delete actions */}
+                <div className="flex items-center gap-1 opacity-80 group-hover:opacity-100 transition">
+                  <button
+                    onClick={() => handleMoveUp(index)}
+                    disabled={index === 0}
+                    className="p-1 rounded hover:bg-neutral-700 disabled:opacity-30 text-neutral-400 hover:text-white transition cursor-pointer"
+                    title="Поднять выше"
+                  >
+                    <ChevronUp className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    onClick={() => handleMoveDown(index)}
+                    disabled={index === playlist.length - 1}
+                    className="p-1 rounded hover:bg-neutral-700 disabled:opacity-30 text-neutral-400 hover:text-white transition cursor-pointer"
+                    title="Опустить ниже"
+                  >
+                    <ChevronDown className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    onClick={() => onDeleteTrack(item.id)}
+                    className="p-1 rounded hover:bg-rose-900/50 text-neutral-400 hover:text-rose-400 transition cursor-pointer ml-1"
+                    title="Удалить из плейлиста"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               </div>
             );
           })

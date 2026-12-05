@@ -24,6 +24,7 @@ import {
   Pencil,
   Share2,
   Download,
+  SkipForward,
 } from 'lucide-react';
 import type {
   PlaylistItem,
@@ -971,9 +972,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     }
   };
 
-  // Host Play/Pause toggle
+  // Shared Play/Pause toggle (available to all room participants)
   const handleTogglePlay = () => {
-    if (!isHost) return;
     const video = videoRef.current;
     const current = video ? video.currentTime : currentTime;
 
@@ -984,6 +984,23 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       triggerCenterFlash('play');
       onPlay(current);
     }
+  };
+
+  // Skip Intro (+90 seconds synchronized for all participants)
+  const handleSkipIntro = () => {
+    const video = videoRef.current;
+    const current = video ? video.currentTime : currentTimeRef.current;
+    const rawTarget = current + 90;
+    const target =
+      durationRef.current > 0
+        ? Math.min(Math.max(0, durationRef.current - 0.5), rawTarget)
+        : rawTarget;
+
+    if (video) {
+      video.currentTime = target;
+    }
+    setCurrentTime(target);
+    onSeek(target);
   };
 
   // ---------------------------------------------------------------------------
@@ -999,7 +1016,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   };
 
   const handleSeekbarPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!isHost || !durationRef.current) return;
+    if (!durationRef.current) return;
     isDraggingSeekRef.current = true;
     try {
       e.currentTarget.setPointerCapture?.(e.pointerId);
@@ -1072,10 +1089,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     setHoverSeekPos(hoverX);
   };
 
-  // Host Exact Time Input Apply
+  // Shared Exact Time Input Apply
   const handleApplyExactTime = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isHost) return;
 
     setTimeInputError('');
     const parsed = parseTime(exactTimeInput);
@@ -1106,16 +1122,14 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
       if (e.code === 'Space') {
         e.preventDefault();
-        if (isHost) {
-          const video = videoRef.current;
-          const current = video ? video.currentTime : currentTimeRef.current;
-          if (isPlayingRef.current) {
-            triggerCenterFlash('pause');
-            onPause(current);
-          } else {
-            triggerCenterFlash('play');
-            onPlay(current);
-          }
+        const video = videoRef.current;
+        const current = video ? video.currentTime : currentTimeRef.current;
+        if (isPlayingRef.current) {
+          triggerCenterFlash('pause');
+          onPause(current);
+        } else {
+          triggerCenterFlash('play');
+          onPlay(current);
         }
       } else if (e.code === 'KeyM') {
         e.preventDefault();
@@ -1142,13 +1156,13 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             setIsFullscreen(false);
           }
         }
-      } else if (e.code === 'ArrowLeft' && isHost) {
+      } else if (e.code === 'ArrowLeft') {
         e.preventDefault();
         const target = Math.max(0, currentTimeRef.current - 5);
         if (videoRef.current) videoRef.current.currentTime = target;
         setCurrentTime(target);
         onSeek(target);
-      } else if (e.code === 'ArrowRight' && isHost) {
+      } else if (e.code === 'ArrowRight') {
         e.preventDefault();
         const target = Math.min(durationRef.current, currentTimeRef.current + 5);
         if (videoRef.current) videoRef.current.currentTime = target;
@@ -1159,7 +1173,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isHost, onPlay, onPause, onSeek, triggerCenterFlash]);
+  }, [onPlay, onPause, onSeek, triggerCenterFlash]);
 
   const displayTime = scrubbingTime !== null ? scrubbingTime : currentTime;
   const progressPercent = duration > 0 ? (displayTime / duration) * 100 : 0;
@@ -1472,12 +1486,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             Кинозал готов к просмотру
           </h3>
           <p className="hidden sm:block text-xs sm:text-sm text-neutral-400 mt-1.5 mb-5 max-w-md">
-            {isHost
-              ? 'Загрузите видео на сервер или добавьте локальные файлы для просмотра по заранее скачанным копиям'
-              : 'Ожидание, пока хост запустит видеофайл или добавит фильм в плейлист...'}
+            Загрузите видео на сервер, раздайте по P2P или добавьте локальные файлы в общий плейлист
           </p>
 
-          {isHost && onTriggerUpload && (
+          {onTriggerUpload && (
             <div className="mt-2 sm:mt-0 flex flex-wrap items-center justify-center gap-2.5 w-full">
               <button
                 onClick={onTriggerUpload}
@@ -1588,15 +1600,13 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           <span>
             Пауза: ожидание ({bufferingUsers.join(', ') || 'загрузка зрителей...'})
           </span>
-          {isHost && (
-            <button
-              onClick={onForcePlay}
-              className="ml-2 px-2.5 py-0.5 bg-neutral-950 text-amber-400 hover:bg-neutral-900 rounded-full text-xs font-bold transition flex items-center gap-1 cursor-pointer"
-              title="Запустить немедленно для всех, отставшие подтянутся по дрифту"
-            >
-              <Zap className="w-3 h-3 fill-amber-400" /> Старт
-            </button>
-          )}
+          <button
+            onClick={onForcePlay}
+            className="ml-2 px-2.5 py-0.5 bg-neutral-950 text-amber-400 hover:bg-neutral-900 rounded-full text-xs font-bold transition flex items-center gap-1 cursor-pointer"
+            title="Запустить немедленно для всех, отставшие подтянутся по дрифту"
+          >
+            <Zap className="w-3 h-3 fill-amber-400" /> Старт
+          </button>
         </div>
       )}
 
@@ -1691,7 +1701,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                 </button>
               )}
 
-              {isHost && videoSourceUrl && (
+              {videoSourceUrl && (
                 <button
                   type="button"
                   onClick={() => onPlay(currentTimeRef.current)}
@@ -1848,12 +1858,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           onPointerLeave={() => {
             if (!isDraggingSeekRef.current) setHoverSeekTime(null);
           }}
-          className={`relative w-full h-3 group/seek flex items-center touch-none ${
-            isHost ? 'cursor-pointer py-2' : 'cursor-default pointer-events-none'
-          }`}
+          className="relative w-full h-3 group/seek flex items-center touch-none cursor-pointer py-2"
         >
           {/* Hover / Drag tooltip with timecode */}
-          {isHost && hoverSeekTime !== null && (
+          {hoverSeekTime !== null && (
             <div
               className="absolute -top-7 px-2 py-0.5 rounded bg-black/95 text-[11px] font-mono tabular-nums text-white shadow-xl border border-neutral-700 pointer-events-none -translate-x-1/2"
               style={{ left: `${hoverSeekPos}px` }}
@@ -1876,47 +1884,32 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             />
           </div>
 
-          {/* Seek thumb (host only) */}
-          {isHost && (
-            <div
-              className={`absolute w-4 h-4 bg-white rounded-full shadow-lg transform -translate-x-1/2 transition-transform pointer-events-none border border-neutral-300 ${
-                isDraggingSeekRef.current ? 'scale-125' : 'scale-0 group-hover/seek:scale-100'
-              }`}
-              style={{ left: `${progressPercent}%` }}
-            />
-          )}
+          {/* Seek thumb */}
+          <div
+            className={`absolute w-4 h-4 bg-white rounded-full shadow-lg transform -translate-x-1/2 transition-transform pointer-events-none border border-neutral-300 ${
+              isDraggingSeekRef.current ? 'scale-125' : 'scale-0 group-hover/seek:scale-100'
+            }`}
+            style={{ left: `${progressPercent}%` }}
+          />
         </div>
 
         {/* Buttons and tools row */}
         <div className="flex items-center justify-between gap-3 text-white text-xs md:text-sm">
           {/* Left: Play/Pause, Time input, Volume */}
           <div className="flex items-center gap-3">
-            {/* Play/Pause Button */}
-            {isHost ? (
-              <button
-                onClick={handleTogglePlay}
-                disabled={!videoSourceUrl}
-                className="w-8 h-8 md:w-9 md:h-9 rounded-full bg-white text-black flex items-center justify-center hover:bg-neutral-200 active:scale-95 transition shadow disabled:opacity-50 cursor-pointer"
-                title={playbackState.isPlaying ? 'Пауза (Пробел)' : 'Воспроизведение (Пробел)'}
-              >
-                {playbackState.isPlaying ? (
-                  <Pause className="w-4 h-4 fill-black" />
-                ) : (
-                  <Play className="w-4 h-4 fill-black ml-0.5" />
-                )}
-              </button>
-            ) : (
-              <div
-                className="w-8 h-8 md:w-9 md:h-9 rounded-full bg-neutral-800/80 text-neutral-400 flex items-center justify-center border border-neutral-700/60"
-                title="Управление воспроизведением только у хоста"
-              >
-                {playbackState.isPlaying ? (
-                  <Play className="w-3.5 h-3.5" />
-                ) : (
-                  <Pause className="w-3.5 h-3.5" />
-                )}
-              </div>
-            )}
+            {/* Play/Pause Button (available to any room participant) */}
+            <button
+              onClick={handleTogglePlay}
+              disabled={!videoSourceUrl}
+              className="w-8 h-8 md:w-9 md:h-9 rounded-full bg-white text-black flex items-center justify-center hover:bg-neutral-200 active:scale-95 transition shadow disabled:opacity-50 cursor-pointer"
+              title={playbackState.isPlaying ? 'Пауза (Пробел)' : 'Воспроизведение (Пробел)'}
+            >
+              {playbackState.isPlaying ? (
+                <Pause className="w-4 h-4 fill-black" />
+              ) : (
+                <Play className="w-4 h-4 fill-black ml-0.5" />
+              )}
+            </button>
 
             {/* Time Display */}
             <div className="font-mono tabular-nums text-neutral-300 text-xs tracking-tight">
@@ -1978,23 +1971,33 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             </div>
           </div>
 
-          {/* Right: Force Play, Precise Timing block, Fullscreen */}
-          <div className="flex items-center gap-2">
-            {/* Host: Force Play override */}
-            {isHost && (
-              <button
-                onClick={onForcePlay}
-                className="px-2.5 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer"
-                title="Снять буферную паузу и запустить принудительно для всех"
-              >
-                <Zap className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
-                <span className="hidden sm:inline">Force Play</span>
-              </button>
-            )}
+          {/* Right: Skip Intro (+90s), Force Play, Precise Timing block, Fullscreen */}
+          <div className="flex items-center gap-1.5 sm:gap-2">
+            {/* Skip Intro (+90s) */}
+            <button
+              type="button"
+              onClick={handleSkipIntro}
+              disabled={!videoSourceUrl}
+              className="px-2 sm:px-2.5 py-1.5 rounded-lg bg-rose-600/20 hover:bg-rose-600/35 text-rose-200 border border-rose-500/40 text-xs font-semibold flex items-center gap-1.5 transition active:scale-95 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+              title="Пропустить заставку (+90 секунд для всех)"
+            >
+              <SkipForward className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+              <span className="hidden sm:inline">Пропустить заставку</span>
+              <span className="font-mono tabular-nums text-[11px] text-rose-300">+90с</span>
+            </button>
 
-            {/* Host: Exact Time Jump Input Form */}
-            {isHost && (
-              <form onSubmit={handleApplyExactTime} className="hidden md:flex items-center gap-1">
+            {/* Force Play override */}
+            <button
+              onClick={onForcePlay}
+              className="px-2.5 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer"
+              title="Снять буферную паузу и запустить принудительно для всех"
+            >
+              <Zap className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
+              <span className="hidden sm:inline">Force Play</span>
+            </button>
+
+            {/* Exact Time Jump Input Form */}
+            <form onSubmit={handleApplyExactTime} className="hidden md:flex items-center gap-1">
                 <div className="relative">
                   <input
                     type="text"
@@ -2020,7 +2023,6 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   <Clock className="w-3 h-3" />
                 </button>
               </form>
-            )}
 
             {/* Theater Mode Toggle (Hide/Show sidebar on PC) */}
             {onToggleTheater && (

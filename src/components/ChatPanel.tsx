@@ -528,20 +528,16 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
-                if (isHost && onSeekToTimecode) {
+                if (onSeekToTimecode) {
                   onSeekToTimecode(seconds);
                 }
               }}
-              title={
-                isHost
-                  ? `Перемотать видео на ${part} (для всех)`
-                  : `Таймкод ${part} (перемотать может хост)`
-              }
+              title={`Перемотать видео на ${part} (для всех)`}
               className={`inline-flex items-center gap-0.5 px-1.5 py-0.2 mx-0.5 rounded font-mono tabular-nums text-[11px] font-semibold align-baseline border transition ${
                 isMe
                   ? 'bg-black/25 border-white/40 text-amber-200 hover:bg-black/40'
                   : 'bg-amber-500/15 border-amber-500/40 text-amber-300 hover:bg-amber-500/25'
-              } ${isHost ? 'cursor-pointer' : 'cursor-default'}`}
+              } ${onSeekToTimecode ? 'cursor-pointer' : 'cursor-default'}`}
             >
               <Clock className="w-2.5 h-2.5 inline shrink-0" />
               <span>{part}</span>

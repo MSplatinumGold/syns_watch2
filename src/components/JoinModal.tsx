@@ -29,11 +29,16 @@ interface JoinModalProps {
   initialNickname?: string;
   serverConfig: ServerConfigSnapshot;
   isConnected: boolean;
+  isCreatingRoom?: boolean;
+  serverWakePhase?: 'idle' | 'checking' | 'waking' | 'online';
+  wakeSecondsLeft?: number;
+  wakeExtraSeconds?: number;
   currentUserId: string;
   onlineUsers: AppUserPresence[];
   selfLanGroupHash: string;
   onCreateRoom: (nickname: string) => void;
   onJoinRoom: (roomId: string, nickname: string) => void;
+  onJoinLanRoom?: (nickname: string) => void;
   onSaveNickname?: (nickname: string) => void;
 }
 
@@ -42,11 +47,16 @@ export const JoinModal: React.FC<JoinModalProps> = ({
   initialNickname = '',
   serverConfig,
   isConnected,
+  isCreatingRoom = false,
+  serverWakePhase = 'idle',
+  wakeSecondsLeft = 40,
+  wakeExtraSeconds = 0,
   currentUserId,
   onlineUsers,
   selfLanGroupHash,
   onCreateRoom,
   onJoinRoom,
+  onJoinLanRoom,
   onSaveNickname,
 }) => {
   const [activeTab, setActiveTab] = useState<'create' | 'join'>(
@@ -155,6 +165,7 @@ export const JoinModal: React.FC<JoinModalProps> = ({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (isCreatingRoom) return;
     setError('');
 
     const cleanNick = nickname.trim().slice(0, 24);
@@ -171,6 +182,11 @@ export const JoinModal: React.FC<JoinModalProps> = ({
 
     onSaveNickname?.(cleanNick);
 
+    if (serverConfig.networkMode === 'lan') {
+      onJoinLanRoom?.(cleanNick);
+      return;
+    }
+
     if (activeTab === 'create') {
       onCreateRoom(cleanNick);
     } else {
@@ -179,7 +195,7 @@ export const JoinModal: React.FC<JoinModalProps> = ({
         setManualServerUrl(parsed.serverUrl);
       }
       if (!parsed.roomId) {
-        setError('Введите ID комнаты или вставьте ссылку-приглашение');
+        setError('Введите код из 4 цифр или вставьте ссылку-приглашение');
         return;
       }
       onJoinRoom(parsed.roomId, cleanNick);
@@ -390,48 +406,50 @@ export const JoinModal: React.FC<JoinModalProps> = ({
             </div>
           )}
 
-          {/* Create / Join Room Tabs Switch */}
-          <div className="relative flex p-1 bg-neutral-950 rounded-xl mb-5 border border-neutral-800">
-            <button
-              type="button"
-              onClick={() => {
-                setActiveTab('create');
-                setError('');
-              }}
-              className={`flex-1 py-2 text-xs font-semibold rounded-lg transition cursor-pointer ${
-                activeTab === 'create'
-                  ? 'bg-neutral-800 text-white shadow'
-                  : 'text-neutral-400 hover:text-white'
-              }`}
-            >
-              Создать комнату
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setActiveTab('join');
-                setError('');
-              }}
-              className={`flex-1 py-2 text-xs font-semibold rounded-lg transition cursor-pointer ${
-                activeTab === 'join'
-                  ? 'bg-neutral-800 text-white shadow'
-                  : 'text-neutral-400 hover:text-white'
-              }`}
-            >
-              Войти по коду
-            </button>
-          </div>
+          {/* Create / Join Room Tabs Switch (Host mode uses 4-digit code; LAN mode has no code) */}
+          {serverConfig.networkMode === 'host' && (
+            <div className="relative flex p-1 bg-neutral-950 rounded-xl mb-5 border border-neutral-800">
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('create');
+                  setError('');
+                }}
+                className={`flex-1 py-2 text-xs font-semibold rounded-lg transition cursor-pointer ${
+                  activeTab === 'create'
+                    ? 'bg-neutral-800 text-white shadow'
+                    : 'text-neutral-400 hover:text-white'
+                }`}
+              >
+                Создать комнату
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('join');
+                  setError('');
+                }}
+                className={`flex-1 py-2 text-xs font-semibold rounded-lg transition cursor-pointer ${
+                  activeTab === 'join'
+                    ? 'bg-neutral-800 text-white shadow'
+                    : 'text-neutral-400 hover:text-white'
+                }`}
+              >
+                Войти по коду
+              </button>
+            </div>
+          )}
 
           {/* Form */}
           <form onSubmit={handleSubmit} className="relative space-y-4">
-            {activeTab === 'join' && (
+            {serverConfig.networkMode === 'host' && activeTab === 'join' && (
               <div>
                 <label className="block text-xs font-medium text-neutral-400 mb-1.5">
-                  Код комнаты или ссылка-приглашение
+                  Код из 4 цифр или ссылка-приглашение
                 </label>
                 <input
                   type="text"
-                  placeholder="например: 7x9k2a или ссылка"
+                  placeholder="например: 4829 или ссылка"
                   value={roomId}
                   onChange={(e) => {
                     const val = e.target.value;
@@ -468,16 +486,60 @@ export const JoinModal: React.FC<JoinModalProps> = ({
               </p>
             )}
 
+            {!isConnected && serverWakePhase === 'waking' && (
+              <div className="p-3 rounded-2xl bg-amber-500/10 border border-amber-500/30 space-y-2">
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-2 min-w-0 text-amber-200">
+                    <Loader2 className="w-3.5 h-3.5 text-amber-400 animate-spin shrink-0" />
+                    <span className="font-medium leading-snug">
+                      {wakeSecondsLeft > 0
+                        ? 'Сервер спит и запускается… примерный отсчёт'
+                        : 'Почти готово, ждём ответ сервера…'}
+                    </span>
+                  </div>
+                  <span className="font-mono font-bold tabular-nums text-amber-300 shrink-0">
+                    {wakeSecondsLeft > 0 ? `~${wakeSecondsLeft}с` : `+${wakeExtraSeconds}с`}
+                  </span>
+                </div>
+                <div className="h-1.5 w-full rounded-full bg-neutral-950 overflow-hidden">
+                  <div
+                    className="h-full bg-gradient-to-r from-amber-500 to-rose-500 transition-[width] duration-700"
+                    style={{
+                      width: `${Math.min(100, Math.max(4, ((40 - wakeSecondsLeft) / 40) * 100))}%`,
+                    }}
+                  />
+                </div>
+              </div>
+            )}
+
             <button
               type="submit"
-              className="w-full min-h-[44px] py-3 bg-gradient-to-r from-rose-600 to-amber-500 hover:from-rose-500 hover:to-amber-400 text-white font-semibold text-sm rounded-xl shadow-lg shadow-rose-600/30 transition transform active:scale-[0.98] cursor-pointer flex items-center justify-center gap-2"
+              disabled={isCreatingRoom}
+              className="w-full min-h-[44px] py-3 bg-gradient-to-r from-rose-600 to-amber-500 hover:from-rose-500 hover:to-amber-400 disabled:opacity-75 disabled:cursor-wait text-white font-semibold text-sm rounded-xl shadow-lg shadow-rose-600/30 transition transform active:scale-[0.98] cursor-pointer flex items-center justify-center gap-2"
             >
-              <Play className="w-4 h-4 fill-white" />
-              <span>
-                {activeTab === 'create'
-                  ? 'Создать и начать просмотр'
-                  : 'Присоединиться к просмотру'}
-              </span>
+              {isCreatingRoom ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <span>
+                    {serverWakePhase === 'waking'
+                      ? wakeSecondsLeft > 0
+                        ? `Пробуждаем сервер… ~${wakeSecondsLeft}с`
+                        : `Ждём ответ сервера (+${wakeExtraSeconds}с)…`
+                      : 'Создаём комнату…'}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <Play className="w-4 h-4 fill-white" />
+                  <span>
+                    {serverConfig.networkMode === 'lan'
+                      ? 'Смотреть в локальной сети (без кода)'
+                      : activeTab === 'create'
+                      ? 'Создать комнату (4 цифры)'
+                      : 'Присоединиться к просмотру'}
+                  </span>
+                </>
+              )}
             </button>
           </form>
 

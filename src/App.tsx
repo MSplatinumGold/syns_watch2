@@ -67,6 +67,8 @@ import {
   AlertCircle,
   X,
   UserCheck,
+  Loader2,
+  Server,
 } from 'lucide-react';
 
 export default function App() {
@@ -91,12 +93,30 @@ export default function App() {
   const activeAppTabRef = useRef<AppRoomTab>('video');
   activeAppTabRef.current = activeAppTab;
 
-  // Global app presence & chat state (available even without joining a video room)
+  // Global app presence & scoped chat/P2P state
   const [onlineAppUsers, setOnlineAppUsers] = useState<AppUserPresence[]>([]);
   const [selfLanGroupHash, setSelfLanGroupHash] = useState<string>('');
+  const [chatRoomSession, setChatRoomSession] = useState<{
+    roomKey: string;
+    code: string | null;
+    isLan: boolean;
+  } | null>(null);
+  const [chatRoomUsers, setChatRoomUsers] = useState<AppUserPresence[]>([]);
+  const [p2pRoomSession, setP2pRoomSession] = useState<{
+    roomKey: string;
+    code: string | null;
+    isLan: boolean;
+  } | null>(null);
+  const [p2pRoomUsers, setP2pRoomUsers] = useState<AppUserPresence[]>([]);
+  const [isJoiningLanVideo, setIsJoiningLanVideo] = useState(false);
   const [globalChatMessages, setGlobalChatMessages] = useState<ChatMessage[]>([]);
   const [globalChatUnread, setGlobalChatUnread] = useState<number>(0);
   const seenGlobalChatIdsRef = useRef<Set<string>>(new Set());
+  const chatRoomSessionRef = useRef(chatRoomSession);
+  chatRoomSessionRef.current = chatRoomSession;
+  const p2pRoomSessionRef = useRef(p2pRoomSession);
+  p2pRoomSessionRef.current = p2pRoomSession;
+  const pendingLanVideoJoinRef = useRef(false);
 
   // Active tab on mobile/desktop right sidebar (inside Video Watch room)
   const [activeTab, setActiveTab] = useState<'chat' | 'playlist' | 'participants'>('chat');
@@ -145,6 +165,12 @@ export default function App() {
   const [serverConfig, setServerConfig] = useState<ServerConfigSnapshot>(() =>
     getServerConfigSnapshot()
   );
+  const [serverWakePhase, setServerWakePhase] = useState<'idle' | 'checking' | 'waking' | 'online'>('idle');
+  const [wakeCountdown, setWakeCountdown] = useState<{ left: number; extra: number }>({
+    left: 40,
+    extra: 0,
+  });
+  const [isCreatingRoom, setIsCreatingRoom] = useState(false);
   const [mechanicsModal, setMechanicsModal] = useState<{ open: boolean; tab: MechanicsTabId }>({
     open: false,
     tab: 'player',
@@ -162,6 +188,12 @@ export default function App() {
   const seenMessageIdsRef = useRef<Set<string>>(new Set());
   const nicknameRef = useRef<string>('');
   nicknameRef.current = nickname;
+  const isConnectedRef = useRef<boolean>(false);
+  isConnectedRef.current = isConnected;
+  const serverWakePhaseRef = useRef<'idle' | 'checking' | 'waking' | 'online'>('idle');
+  serverWakePhaseRef.current = serverWakePhase;
+  const wakeGraceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const wakeTriggerRef = useRef<(() => void) | null>(null);
 
   // Check initial query parameter ?room=...
   const [initialUrlRoomId, setInitialUrlRoomId] = useState<string | undefined>(undefined);
@@ -507,6 +539,146 @@ export default function App() {
 
   const hasNickname = Boolean(nickname);
 
+  // Background cold-start wake-up detector & approximate 40s countdown
+  useEffect(() => {
+    let cancelled = false;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let activeAbort: AbortController | null = null;
+    let activeFetchTimeout: ReturnType<typeof setTimeout> | null = null;
+
+    const clearTimers = () => {
+      if (wakeGraceTimerRef.current) {
+        clearTimeout(wakeGraceTimerRef.current);
+        wakeGraceTimerRef.current = null;
+      }
+      if (retryTimer) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+      if (activeFetchTimeout) {
+        clearTimeout(activeFetchTimeout);
+        activeFetchTimeout = null;
+      }
+      if (activeAbort) {
+        activeAbort.abort();
+        activeAbort = null;
+      }
+    };
+
+    const startWakingIfNotConnected = () => {
+      if (cancelled || isConnectedRef.current) return;
+      if (serverWakePhaseRef.current !== 'waking') {
+        setWakeCountdown({ left: 40, extra: 0 });
+        setServerWakePhase('waking');
+      }
+    };
+
+    const markOnline = () => {
+      clearTimers();
+      if (!cancelled) {
+        setServerWakePhase('online');
+        setWakeCountdown({ left: 40, extra: 0 });
+      }
+    };
+
+    const runHealthProbe = async () => {
+      if (cancelled || isConnectedRef.current) {
+        if (isConnectedRef.current) markOnline();
+        return;
+      }
+      if (serverConfig.isNativeApp && !serverConfig.activeServerUrl) {
+        setServerWakePhase('idle');
+        return;
+      }
+
+      if (serverWakePhaseRef.current !== 'waking') {
+        setServerWakePhase('checking');
+        if (!wakeGraceTimerRef.current) {
+          wakeGraceTimerRef.current = setTimeout(() => {
+            wakeGraceTimerRef.current = null;
+            startWakingIfNotConnected();
+          }, 1200);
+        }
+      }
+
+      if (activeAbort) activeAbort.abort();
+      if (activeFetchTimeout) clearTimeout(activeFetchTimeout);
+
+      const controller = new AbortController();
+      activeAbort = controller;
+      activeFetchTimeout = setTimeout(() => controller.abort(), 75000);
+
+      try {
+        const res = await fetch(resolveServerUrl('/api/health'), {
+          method: 'GET',
+          cache: 'no-store',
+          signal: controller.signal,
+        });
+        if (activeFetchTimeout) {
+          clearTimeout(activeFetchTimeout);
+          activeFetchTimeout = null;
+        }
+        if (cancelled) return;
+        if (res.ok) {
+          markOnline();
+          return;
+        }
+        startWakingIfNotConnected();
+        retryTimer = setTimeout(() => void runHealthProbe(), 4000);
+      } catch (err) {
+        if (activeFetchTimeout) {
+          clearTimeout(activeFetchTimeout);
+          activeFetchTimeout = null;
+        }
+        if (cancelled || (err instanceof Error && err.name === 'AbortError')) return;
+        startWakingIfNotConnected();
+        retryTimer = setTimeout(() => void runHealthProbe(), 4000);
+      }
+    };
+
+    wakeTriggerRef.current = () => {
+      if (cancelled || isConnectedRef.current) return;
+      if (serverWakePhaseRef.current !== 'checking' && serverWakePhaseRef.current !== 'waking') {
+        void runHealthProbe();
+      }
+    };
+
+    setServerWakePhase('idle');
+    setWakeCountdown({ left: 40, extra: 0 });
+    void runHealthProbe();
+
+    return () => {
+      cancelled = true;
+      wakeTriggerRef.current = null;
+      clearTimers();
+    };
+  }, [serverConfig.activeServerUrl, serverConfig.isNativeApp]);
+
+  // Clear wake countdown immediately once Socket.IO connects
+  useEffect(() => {
+    if (isConnected) {
+      if (wakeGraceTimerRef.current) {
+        clearTimeout(wakeGraceTimerRef.current);
+        wakeGraceTimerRef.current = null;
+      }
+      setServerWakePhase('online');
+      setWakeCountdown({ left: 40, extra: 0 });
+    }
+  }, [isConnected]);
+
+  // Tick approximate 40s countdown while waiting for cold server start
+  useEffect(() => {
+    if (serverWakePhase !== 'waking') return;
+    const intervalId = setInterval(() => {
+      setWakeCountdown((prev) =>
+        prev.left > 0
+          ? { left: prev.left - 1, extra: 0 }
+          : { left: 0, extra: prev.extra + 1 }
+      );
+    }, 1000);
+    return () => clearInterval(intervalId);
+  }, [serverWakePhase]);
+
   // Initialize global socket connection once nickname is known (stays alive across tabs & room join/leave)
   useEffect(() => {
     if (!hasNickname) return;
@@ -515,8 +687,10 @@ export default function App() {
     const targetSocketUrl = getSocketServerUrl();
     const socketOpts = {
       transports: ['websocket', 'polling'],
-      reconnectionAttempts: 10,
-      reconnectionDelay: 1000,
+      reconnectionAttempts: 25,
+      reconnectionDelay: 1500,
+      reconnectionDelayMax: 4000,
+      timeout: 45000,
     };
     const socket: Socket<ServerToClientEvents, ClientToServerEvents> = targetSocketUrl
       ? io(targetSocketUrl, socketOpts)
@@ -524,6 +698,7 @@ export default function App() {
 
     socketRef.current = socket;
     setSocketInstance(socket);
+    wakeTriggerRef.current?.();
 
     let pingTimeouts: ReturnType<typeof setTimeout>[] = [];
     let pingInterval: ReturnType<typeof setInterval> | null = null;
@@ -547,13 +722,41 @@ export default function App() {
         activeTab: activeAppTabRef.current,
       });
 
-      // Rejoin active video room if one is open
+      // Rejoin active video room if one is open (or pending LAN video join)
       if (roomIdRef.current) {
-        socket.emit('room:join', {
-          roomId: roomIdRef.current,
+        if (roomIdRef.current.startsWith('lan-')) {
+          socket.emit('room:join_lan', {
+            nickname: nicknameRef.current,
+            hostToken: hostTokenRef.current || undefined,
+          });
+        } else {
+          socket.emit('room:join', {
+            roomId: roomIdRef.current,
+            nickname: nicknameRef.current,
+            hostToken: hostTokenRef.current || undefined,
+          });
+        }
+      } else if (pendingLanVideoJoinRef.current) {
+        socket.emit('room:join_lan', {
           nickname: nicknameRef.current,
           hostToken: hostTokenRef.current || undefined,
         });
+      }
+
+      // Rejoin active Chat or P2P room after reconnect
+      if (chatRoomSessionRef.current) {
+        if (chatRoomSessionRef.current.isLan) {
+          socket.emit('chat_room:join_lan');
+        } else if (chatRoomSessionRef.current.code) {
+          socket.emit('chat_room:join', { code: chatRoomSessionRef.current.code });
+        }
+      }
+      if (p2pRoomSessionRef.current) {
+        if (p2pRoomSessionRef.current.isLan) {
+          socket.emit('p2p_room:join_lan');
+        } else if (p2pRoomSessionRef.current.code) {
+          socket.emit('p2p_room:join', { code: p2pRoomSessionRef.current.code });
+        }
       }
 
       // Calibrate clock offset against server time (3 quick probes + periodic refresh)
@@ -580,22 +783,57 @@ export default function App() {
       }
     });
 
+    socket.on('connect_error', () => {
+      wakeTriggerRef.current?.();
+    });
+
     socket.on('disconnect', () => {
       setIsConnected(false);
       lastEmittedLocalStateRef.current = '';
+      wakeTriggerRef.current?.();
     });
 
-    // App-wide presence & global chat initialization
-    socket.on('app:init', ({ users: initUsers, selfLanGroupHash: lanHash, globalChatHistory }) => {
+    // App-wide presence & LAN group initialization
+    socket.on('app:init', ({ users: initUsers, selfLanGroupHash: lanHash }) => {
       if (socket.id) setSocketId(socket.id);
       setSelfLanGroupHash(lanHash || '');
       setOnlineAppUsers(initUsers || []);
-      seenGlobalChatIdsRef.current = new Set((globalChatHistory || []).map((m) => m.id));
-      setGlobalChatMessages((globalChatHistory || []).slice(-100));
     });
 
     socket.on('app:users_updated', ({ users: updatedUsers }) => {
       setOnlineAppUsers(updatedUsers || []);
+    });
+
+    socket.on('chat_room:joined', ({ roomKey, code, isLan, history, users }) => {
+      setChatRoomSession({ roomKey, code, isLan });
+      setChatRoomUsers(users || []);
+      seenGlobalChatIdsRef.current = new Set((history || []).map((m) => m.id));
+      setGlobalChatMessages((history || []).slice(-100));
+    });
+
+    socket.on('chat_room:left', () => {
+      setChatRoomSession(null);
+      setChatRoomUsers([]);
+      seenGlobalChatIdsRef.current.clear();
+      setGlobalChatMessages([]);
+    });
+
+    socket.on('chat_room:users_updated', ({ users }) => {
+      setChatRoomUsers(users || []);
+    });
+
+    socket.on('p2p_room:joined', ({ roomKey, code, isLan, users }) => {
+      setP2pRoomSession({ roomKey, code, isLan });
+      setP2pRoomUsers(users || []);
+    });
+
+    socket.on('p2p_room:left', () => {
+      setP2pRoomSession(null);
+      setP2pRoomUsers([]);
+    });
+
+    socket.on('p2p_room:users_updated', ({ users }) => {
+      setP2pRoomUsers(users || []);
     });
 
     socket.on('global_chat:message', (message: ChatMessage) => {
@@ -636,6 +874,11 @@ export default function App() {
 
     // Room initial state
     socket.on('room:init_state', (state: RoomState) => {
+      pendingLanVideoJoinRef.current = false;
+      setIsJoiningLanVideo(false);
+      if (state.roomId && state.roomId !== roomIdRef.current) {
+        setRoomId(state.roomId);
+      }
       setRoomState(state);
       setRoomUploadProgress(state.activeUpload || null);
       if (state.playbackState.isSystemPausedForBuffering) {
@@ -1087,19 +1330,28 @@ export default function App() {
     });
   }, [isConnected, activeAppTab, serverConfig.networkMode, nickname]);
 
-  // Create room flow via HTTP API
+  // Create room flow via HTTP API (with cold-start wake-up countdown & generous timeout)
   const handleCreateRoom = async (nick: string) => {
+    if (isCreatingRoom) return;
+    setIsCreatingRoom(true);
+    setNickname(nick);
+    wakeTriggerRef.current?.();
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 80000);
+
     try {
       const res = await fetch(resolveServerUrl('/api/rooms/create'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ nickname: nick }),
+        signal: controller.signal,
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
       if (data.roomId) {
+        setServerWakePhase('online');
         setAppNotice(null);
-        setNickname(nick);
         setHostToken(data.hostToken);
         sessionStorage.setItem('watchparty_host_token', data.hostToken);
         setRoomId(data.roomId);
@@ -1117,17 +1369,50 @@ export default function App() {
       }
     } catch (err) {
       console.error('Error creating room:', err);
-      showAppNotice('Не удалось создать комнату. Попробуйте еще раз.', 'error');
+      showAppNotice(
+        'Сервер пока не ответил — возможно, он ещё запускается. Попробуйте ещё раз через пару секунд.',
+        'error'
+      );
+    } finally {
+      clearTimeout(timeoutId);
+      setIsCreatingRoom(false);
     }
   };
 
-  // Join room flow
+  // Auto-enter LAN Chat / LAN P2P without code when in LAN mode; exit LAN session if switched back to Host mode
+  useEffect(() => {
+    const sock = socketRef.current;
+    if (!isConnected || !sock) return;
+
+    if (serverConfig.networkMode === 'lan') {
+      if (activeAppTab === 'chat' && (!chatRoomSession || !chatRoomSession.isLan)) {
+        sock.emit('chat_room:join_lan');
+      }
+      if (activeAppTab === 'p2p' && (!p2pRoomSession || !p2pRoomSession.isLan)) {
+        sock.emit('p2p_room:join_lan');
+      }
+    } else {
+      if (chatRoomSession?.isLan) {
+        sock.emit('chat_room:leave');
+      }
+      if (p2pRoomSession?.isLan) {
+        sock.emit('p2p_room:leave');
+      }
+    }
+  }, [isConnected, serverConfig.networkMode, activeAppTab, chatRoomSession, p2pRoomSession]);
+
+  // Join room flow (4-digit code or invite URL)
   const handleJoinRoom = (rId: string, nick: string) => {
     setAppNotice(null);
+    pendingLanVideoJoinRef.current = false;
+    setIsJoiningLanVideo(false);
     setNickname(nick);
     setRoomId(rId);
     setActiveAppTab('video');
     window.history.pushState({}, '', `?room=${rId}`);
+    if (!isConnectedRef.current) {
+      wakeTriggerRef.current?.();
+    }
     if (socketRef.current?.connected) {
       socketRef.current.emit('room:join', {
         roomId: rId,
@@ -1137,8 +1422,52 @@ export default function App() {
     }
   };
 
+  // Join shared Wi-Fi video room without code (LAN mode)
+  const handleJoinLanVideoRoom = (nick: string) => {
+    setAppNotice(null);
+    setNickname(nick);
+    setActiveAppTab('video');
+    pendingLanVideoJoinRef.current = true;
+    setIsJoiningLanVideo(true);
+    if (!isConnectedRef.current) {
+      wakeTriggerRef.current?.();
+    }
+    if (socketRef.current?.connected) {
+      socketRef.current.emit('room:join_lan', {
+        nickname: nick,
+        hostToken: hostTokenRef.current || undefined,
+      });
+    }
+  };
+
+  const handleCreateChatCodeRoom = useCallback(() => {
+    socketRef.current?.emit('chat_room:create');
+  }, []);
+
+  const handleJoinChatCodeRoom = useCallback((code: string) => {
+    socketRef.current?.emit('chat_room:join', { code });
+  }, []);
+
+  const handleLeaveChatRoom = useCallback(() => {
+    socketRef.current?.emit('chat_room:leave');
+  }, []);
+
+  const handleCreateP2PCodeRoom = useCallback(() => {
+    socketRef.current?.emit('p2p_room:create');
+  }, []);
+
+  const handleJoinP2PCodeRoom = useCallback((code: string) => {
+    socketRef.current?.emit('p2p_room:join', { code });
+  }, []);
+
+  const handleLeaveP2PRoom = useCallback(() => {
+    socketRef.current?.emit('p2p_room:leave');
+  }, []);
+
   // Leave video room flow (keeps global socket alive for Chat & P2P Media Exchange)
   const handleLeaveRoom = () => {
+    pendingLanVideoJoinRef.current = false;
+    setIsJoiningLanVideo(false);
     clearOverlayTimers();
     clearAllSessionMediaCaches();
     setLocalTrackUrls({});
@@ -1952,6 +2281,40 @@ export default function App() {
         onOpenSpeedtest={() => setShowSpeedtest(true)}
       />
 
+      {/* Cold-start server wake-up countdown banner (shown across Video Room loading, Global Chat, and P2P Share) */}
+      {!isConnected &&
+        serverWakePhase === 'waking' &&
+        (isInVideoRoom || activeAppTab !== 'video') && (
+          <div className="shrink-0 px-3 py-2 bg-amber-950/60 border-b border-amber-500/30 text-amber-100">
+            <div className="max-w-3xl mx-auto flex flex-col gap-1.5">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Loader2 className="w-3.5 h-3.5 text-amber-400 animate-spin shrink-0" />
+                  <Server className="w-3.5 h-3.5 text-amber-400 shrink-0 hidden sm:block" />
+                  <span className="font-medium truncate">
+                    {wakeCountdown.left > 0
+                      ? 'Сервер просыпается после сна… примерный отсчёт'
+                      : 'Почти готово, ждём ответ сервера…'}
+                  </span>
+                </div>
+                <span className="font-mono font-bold tabular-nums text-amber-300 shrink-0">
+                  {wakeCountdown.left > 0
+                    ? `~${wakeCountdown.left}с`
+                    : `+${wakeCountdown.extra}с`}
+                </span>
+              </div>
+              <div className="h-1 w-full rounded-full bg-amber-950 overflow-hidden">
+                <div
+                  className="h-full bg-gradient-to-r from-amber-500 to-rose-500 transition-[width] duration-700"
+                  style={{
+                    width: `${Math.min(100, Math.max(4, ((40 - wakeCountdown.left) / 40) * 100))}%`,
+                  }}
+                />
+              </div>
+            </div>
+          </div>
+        )}
+
       {/* 2. Video Watch Start Menu (when no video room is joined) */}
       {!isInVideoRoom && activeAppTab === 'video' && (
         <JoinModal
@@ -1959,11 +2322,16 @@ export default function App() {
           initialNickname={nickname}
           serverConfig={serverConfig}
           isConnected={isConnected}
+          isCreatingRoom={isCreatingRoom || isJoiningLanVideo}
+          serverWakePhase={serverWakePhase}
+          wakeSecondsLeft={wakeCountdown.left}
+          wakeExtraSeconds={wakeCountdown.extra}
           currentUserId={socketId}
           onlineUsers={onlineAppUsers}
           selfLanGroupHash={selfLanGroupHash}
           onCreateRoom={handleCreateRoom}
           onJoinRoom={handleJoinRoom}
+          onJoinLanRoom={handleJoinLanVideoRoom}
           onSaveNickname={(nick) => setNickname(nick)}
         />
       )}
@@ -2163,11 +2531,15 @@ export default function App() {
         (hasNickname ? (
           <GlobalChatRoom
             messages={globalChatMessages}
-            onlineUsers={onlineAppUsers}
+            onlineUsers={chatRoomUsers}
             currentUserId={socketId}
             selfLanGroupHash={selfLanGroupHash}
             networkMode={serverConfig.networkMode}
             isConnected={isConnected}
+            chatRoomSession={chatRoomSession}
+            onCreateCodeRoom={handleCreateChatCodeRoom}
+            onJoinCodeRoom={handleJoinChatCodeRoom}
+            onLeaveChatRoom={handleLeaveChatRoom}
             onSendMessage={handleSendGlobalMessage}
             onDeleteMessage={handleDeleteGlobalMessage}
             onLocalMediaMessageSent={handleLocalGlobalMediaSent}
@@ -2180,11 +2552,15 @@ export default function App() {
       {activeAppTab === 'p2p' &&
         (hasNickname ? (
           <GlobalP2PShareRoom
-            onlineUsers={onlineAppUsers}
+            onlineUsers={p2pRoomUsers}
             currentUserId={socketId}
             selfLanGroupHash={selfLanGroupHash}
             networkMode={serverConfig.networkMode}
             isConnected={isConnected}
+            p2pRoomSession={p2pRoomSession}
+            onCreateCodeRoom={handleCreateP2PCodeRoom}
+            onJoinCodeRoom={handleJoinP2PCodeRoom}
+            onLeaveP2PRoom={handleLeaveP2PRoom}
             outgoingTransfers={globalP2POutgoing}
             incomingTransfers={globalP2PIncoming}
             onSendFiles={sendGlobalP2PFiles}

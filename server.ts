@@ -96,6 +96,20 @@ const ROOM_IDLE_TTL_MS = 3 * 60 * 60 * 1000; // 3 hours idle TTL
 
 const SAFE_ROOM_ID_RE = /^[a-z0-9_-]{3,24}$/;
 const SAFE_FILE_ID_RE = /^[a-zA-Z0-9_-]{4,64}$/;
+const FOUR_DIGIT_CODE_RE = /^\d{4}$/;
+
+function generate4DigitCode(isTaken: (code: string) => boolean): string {
+  for (let i = 0; i < 60; i++) {
+    const candidate = String(Math.floor(1000 + Math.random() * 9000));
+    if (!isTaken(candidate)) return candidate;
+  }
+  const base = Math.floor(1000 + Math.random() * 9000);
+  for (let offset = 0; offset < 9000; offset++) {
+    const candidate = String(1000 + ((base - 1000 + offset) % 9000));
+    if (!isTaken(candidate)) return candidate;
+  }
+  return String(Math.floor(1000 + Math.random() * 9000));
+}
 
 function isValidRoomId(roomId: unknown): roomId is string {
   return typeof roomId === 'string' && SAFE_ROOM_ID_RE.test(roomId);
@@ -700,7 +714,7 @@ app.post('/api/rooms/create', (req, res) => {
 
   const { nickname } = req.body;
   const rawNick = (nickname || 'Хост').toString().trim().slice(0, 30);
-  const roomId = Math.random().toString(36).substring(2, 8).toLowerCase();
+  const roomId = generate4DigitCode((code) => rooms.has(code));
   const hostToken = uuidv4();
 
   const newRoom: ServerRoomState = {
@@ -785,10 +799,10 @@ app.post('/api/rooms/:roomId/upload', (req, res, next) => {
   const token = req.headers['x-host-token'] || req.query.token;
   const socketId = req.headers['x-socket-id'] || req.query.socketId;
   const isAuthorized =
-    (token && token === room.hostToken) ||
-    (socketId && socketId === room.hostId);
+    (typeof socketId === 'string' && Boolean(room.users[socketId])) ||
+    (token && token === room.hostToken);
   if (!isAuthorized) {
-    res.status(403).json({ error: 'Только хост может загружать видео' });
+    res.status(403).json({ error: 'Только участники комнаты могут загружать видео' });
     return;
   }
   next();
@@ -942,11 +956,11 @@ app.post('/api/rooms/:roomId/upload/chunk', async (req, res) => {
   const socketId = (req.headers['x-socket-id'] as string) || (req.query.socketId as string);
 
   const isAuthorized =
-    (token && token === room.hostToken) ||
-    (socketId && socketId === room.hostId);
+    (socketId && Boolean(room.users[socketId])) ||
+    (token && token === room.hostToken);
 
   if (!isAuthorized) {
-    res.status(403).json({ error: 'Только хост может загружать видео' });
+    res.status(403).json({ error: 'Только участники комнаты могут загружать видео' });
     return;
   }
 
@@ -1200,11 +1214,11 @@ app.post('/api/rooms/:roomId/upload/cancel/:fileId', async (req, res) => {
   const socketId = (req.headers['x-socket-id'] as string) || (req.query.socketId as string);
 
   const isAuthorized =
-    (token && token === room.hostToken) ||
-    (socketId && socketId === room.hostId);
+    (socketId && Boolean(room.users[socketId])) ||
+    (token && token === room.hostToken);
 
   if (!isAuthorized) {
-    res.status(403).json({ error: 'Только хост может отменять загрузку' });
+    res.status(403).json({ error: 'Только участники комнаты могут отменять загрузку' });
     return;
   }
 
@@ -1539,46 +1553,125 @@ app.get('/api/rooms/:roomId/stream/:fileId', async (req, res) => {
 });
 
 // -----------------------------------------------------------------------------
-// Global App Chat (In-Memory Ring Buffer up to 100 messages + 50 MB FIFO Media)
+// Scoped App Chat & P2P Share Rooms (4-digit code for Host, auto LAN without code)
 // -----------------------------------------------------------------------------
 const APP_LOBBY_ROOM = '__app_lobby__';
 const MAX_GLOBAL_CHAT_MESSAGES = 100;
 const MAX_GLOBAL_CHAT_MEDIA_BYTES = 50 * 1024 * 1024;
-const onlineAppUsers = new Map<string, AppUserPresence>();
-const globalChatMessages: ChatMessage[] = [];
-const globalChatMediaFiles: ChatMediaEntry[] = [];
-let globalChatMediaTotalBytes = 0;
+const CHAT_ROOM_EMPTY_TTL_MS = 5 * 60 * 1000;
 
-function pruneGlobalChatMediaByIds(mediaIds: string[]) {
+interface ServerChatRoom {
+  roomKey: string;
+  code: string | null;
+  isLan: boolean;
+  messages: ChatMessage[];
+  mediaFiles: ChatMediaEntry[];
+  mediaTotalBytes: number;
+  members: Set<string>;
+  emptyTimer: NodeJS.Timeout | null;
+}
+
+interface ServerP2PRoom {
+  roomKey: string;
+  code: string | null;
+  isLan: boolean;
+  members: Set<string>;
+}
+
+const onlineAppUsers = new Map<string, AppUserPresence>();
+const chatRooms = new Map<string, ServerChatRoom>();
+const socketChatRoom = new Map<string, string>(); // socketId -> chatRoomKey
+const p2pRooms = new Map<string, ServerP2PRoom>();
+const socketP2PRoom = new Map<string, string>(); // socketId -> p2pRoomKey
+
+function getOrCreateChatRoom(roomKey: string, code: string | null, isLan: boolean): ServerChatRoom {
+  let room = chatRooms.get(roomKey);
+  if (!room) {
+    room = {
+      roomKey,
+      code,
+      isLan,
+      messages: [],
+      mediaFiles: [],
+      mediaTotalBytes: 0,
+      members: new Set<string>(),
+      emptyTimer: null,
+    };
+    chatRooms.set(roomKey, room);
+  }
+  return room;
+}
+
+function purgeChatRoom(roomKey: string) {
+  const room = chatRooms.get(roomKey);
+  if (!room) return;
+  if (room.emptyTimer) {
+    clearTimeout(room.emptyTimer);
+    room.emptyTimer = null;
+  }
+  for (const entry of room.mediaFiles) {
+    fsPromises.unlink(entry.filePath).catch(() => {});
+  }
+  room.mediaFiles = [];
+  room.messages = [];
+  chatRooms.delete(roomKey);
+}
+
+function getMembersPresence(memberIds: Set<string>): AppUserPresence[] {
+  const list: AppUserPresence[] = [];
+  for (const id of memberIds) {
+    const u = onlineAppUsers.get(id);
+    if (u) list.push(u);
+  }
+  return list;
+}
+
+function broadcastChatRoomUsers(roomKey: string) {
+  const room = chatRooms.get(roomKey);
+  if (!room) return;
+  io.to(`chat:${roomKey}`).emit('chat_room:users_updated', {
+    users: getMembersPresence(room.members),
+  });
+}
+
+function broadcastP2PRoomUsers(roomKey: string) {
+  const room = p2pRooms.get(roomKey);
+  if (!room) return;
+  io.to(`p2p:${roomKey}`).emit('p2p_room:users_updated', {
+    users: getMembersPresence(room.members),
+  });
+}
+
+function pruneChatRoomMediaByIds(room: ServerChatRoom, mediaIds: string[]) {
   if (mediaIds.length === 0) return;
   const idSet = new Set(mediaIds);
-  for (let i = globalChatMediaFiles.length - 1; i >= 0; i--) {
-    const entry = globalChatMediaFiles[i];
+  for (let i = room.mediaFiles.length - 1; i >= 0; i--) {
+    const entry = room.mediaFiles[i];
     if (idSet.has(entry.id)) {
-      globalChatMediaFiles.splice(i, 1);
-      globalChatMediaTotalBytes = Math.max(0, globalChatMediaTotalBytes - entry.size);
+      room.mediaFiles.splice(i, 1);
+      room.mediaTotalBytes = Math.max(0, room.mediaTotalBytes - entry.size);
       fsPromises.unlink(entry.filePath).catch(() => {});
     }
   }
-  for (const m of globalChatMessages) {
+  for (const m of room.messages) {
     if (m.media && idSet.has(m.media.id)) {
       m.media = { ...m.media, expired: true };
     }
   }
-  io.to(APP_LOBBY_ROOM).emit('global_chat:media_pruned', { deletedMediaIds: mediaIds });
+  io.to(`chat:${room.roomKey}`).emit('global_chat:media_pruned', { deletedMediaIds: mediaIds });
 }
 
-function pushGlobalChatMessage(msg: ChatMessage) {
-  globalChatMessages.push(msg);
+function pushChatRoomMessage(room: ServerChatRoom, msg: ChatMessage) {
+  room.messages.push(msg);
   const evictedMediaIds: string[] = [];
-  while (globalChatMessages.length > MAX_GLOBAL_CHAT_MESSAGES) {
-    const oldest = globalChatMessages.shift();
+  while (room.messages.length > MAX_GLOBAL_CHAT_MESSAGES) {
+    const oldest = room.messages.shift();
     if (oldest?.media?.id) {
       evictedMediaIds.push(oldest.media.id);
     }
   }
   if (evictedMediaIds.length > 0) {
-    pruneGlobalChatMediaByIds(evictedMediaIds);
+    pruneChatRoomMediaByIds(room, evictedMediaIds);
   }
 }
 
@@ -1593,6 +1686,12 @@ app.post('/api/global-chat/upload', (req, res) => {
   const appUser = onlineAppUsers.get(socketId);
   if (!appUser) {
     res.status(403).json({ error: 'Сначала подключитесь к приложению с никнеймом' });
+    return;
+  }
+  const chatRoomKey = socketChatRoom.get(socketId);
+  const chatRoom = chatRoomKey ? chatRooms.get(chatRoomKey) : undefined;
+  if (!chatRoom) {
+    res.status(403).json({ error: 'Сначала войдите в чат (по 4-значному коду или локальной сети)' });
     return;
   }
 
@@ -1620,35 +1719,35 @@ app.post('/api/global-chat/upload', (req, res) => {
 
     const deletedMediaIds: string[] = [];
     while (
-      globalChatMediaTotalBytes + file.size > MAX_GLOBAL_CHAT_MEDIA_BYTES &&
-      globalChatMediaFiles.length > 0
+      chatRoom.mediaTotalBytes + file.size > MAX_GLOBAL_CHAT_MEDIA_BYTES &&
+      chatRoom.mediaFiles.length > 0
     ) {
-      const oldest = globalChatMediaFiles.shift();
+      const oldest = chatRoom.mediaFiles.shift();
       if (oldest) {
-        globalChatMediaTotalBytes = Math.max(0, globalChatMediaTotalBytes - oldest.size);
+        chatRoom.mediaTotalBytes = Math.max(0, chatRoom.mediaTotalBytes - oldest.size);
         deletedMediaIds.push(oldest.id);
         await fsPromises.unlink(oldest.filePath).catch(() => {});
       }
     }
 
     const mediaId = path.basename(file.filename, path.extname(file.filename));
-    globalChatMediaFiles.push({
+    chatRoom.mediaFiles.push({
       id: mediaId,
       filename: file.filename,
       filePath: file.path,
       size: file.size,
       createdAt: Date.now(),
     });
-    globalChatMediaTotalBytes += file.size;
+    chatRoom.mediaTotalBytes += file.size;
 
     if (deletedMediaIds.length > 0) {
       const deletedSet = new Set(deletedMediaIds);
-      for (const m of globalChatMessages) {
+      for (const m of chatRoom.messages) {
         if (m.media && deletedSet.has(m.media.id)) {
           m.media = { ...m.media, expired: true };
         }
       }
-      io.to(APP_LOBBY_ROOM).emit('global_chat:media_pruned', { deletedMediaIds });
+      io.to(`chat:${chatRoom.roomKey}`).emit('global_chat:media_pruned', { deletedMediaIds });
     }
 
     let mediaKind: 'image' | 'video' | 'audio' = 'image';
@@ -1682,12 +1781,12 @@ app.post('/api/global-chat/upload', (req, res) => {
       replyTo: parsedReplyTo,
     };
 
-    pushGlobalChatMessage(message);
+    pushChatRoomMessage(chatRoom, message);
     const senderSocket = io.sockets.sockets.get(socketId);
     if (senderSocket) {
-      senderSocket.to(APP_LOBBY_ROOM).emit('global_chat:message', message);
+      senderSocket.to(`chat:${chatRoom.roomKey}`).emit('global_chat:message', message);
     } else {
-      io.to(APP_LOBBY_ROOM).emit('global_chat:message', message);
+      io.to(`chat:${chatRoom.roomKey}`).emit('global_chat:message', message);
     }
 
     res.json({
@@ -2103,7 +2202,97 @@ io.on('connection', (socket) => {
     }
   };
 
-  // Register global app presence (allows Global Chat and P2P Media Exchange across all connected users)
+  const leaveChatRoom = () => {
+    const prevKey = socketChatRoom.get(socket.id);
+    if (!prevKey) return;
+    socketChatRoom.delete(socket.id);
+    socket.leave(`chat:${prevKey}`);
+    const room = chatRooms.get(prevKey);
+    if (!room) return;
+    room.members.delete(socket.id);
+    if (room.members.size === 0) {
+      if (room.messages.length === 0 && room.mediaFiles.length === 0) {
+        purgeChatRoom(prevKey);
+      } else if (!room.emptyTimer) {
+        room.emptyTimer = setTimeout(() => {
+          const latest = chatRooms.get(prevKey);
+          if (latest && latest.members.size === 0) {
+            purgeChatRoom(prevKey);
+          }
+        }, CHAT_ROOM_EMPTY_TTL_MS);
+      }
+    } else {
+      broadcastChatRoomUsers(prevKey);
+    }
+  };
+
+  const joinChatRoom = (roomKey: string, code: string | null, isLan: boolean) => {
+    if (!onlineAppUsers.has(socket.id)) return;
+    const prevKey = socketChatRoom.get(socket.id);
+    if (prevKey && prevKey !== roomKey) {
+      leaveChatRoom();
+    }
+    const room = getOrCreateChatRoom(roomKey, code, isLan);
+    if (room.emptyTimer) {
+      clearTimeout(room.emptyTimer);
+      room.emptyTimer = null;
+    }
+    room.members.add(socket.id);
+    socketChatRoom.set(socket.id, roomKey);
+    socket.join(`chat:${roomKey}`);
+
+    const users = getMembersPresence(room.members);
+    socket.emit('chat_room:joined', {
+      roomKey,
+      code: room.code,
+      isLan: room.isLan,
+      history: room.messages,
+      users,
+    });
+    broadcastChatRoomUsers(roomKey);
+  };
+
+  const leaveP2PRoom = () => {
+    const prevKey = socketP2PRoom.get(socket.id);
+    if (!prevKey) return;
+    socketP2PRoom.delete(socket.id);
+    socket.leave(`p2p:${prevKey}`);
+    const room = p2pRooms.get(prevKey);
+    if (!room) return;
+    room.members.delete(socket.id);
+    if (room.members.size === 0) {
+      p2pRooms.delete(prevKey);
+    } else {
+      broadcastP2PRoomUsers(prevKey);
+    }
+  };
+
+  const joinP2PRoom = (roomKey: string, code: string | null, isLan: boolean) => {
+    if (!onlineAppUsers.has(socket.id)) return;
+    const prevKey = socketP2PRoom.get(socket.id);
+    if (prevKey && prevKey !== roomKey) {
+      leaveP2PRoom();
+    }
+    let room = p2pRooms.get(roomKey);
+    if (!room) {
+      room = { roomKey, code, isLan, members: new Set<string>() };
+      p2pRooms.set(roomKey, room);
+    }
+    room.members.add(socket.id);
+    socketP2PRoom.set(socket.id, roomKey);
+    socket.join(`p2p:${roomKey}`);
+
+    const users = getMembersPresence(room.members);
+    socket.emit('p2p_room:joined', {
+      roomKey,
+      code: room.code,
+      isLan: room.isLan,
+      users,
+    });
+    broadcastP2PRoomUsers(roomKey);
+  };
+
+  // Register global app presence (allows LAN radar, scoped Chat, and scoped P2P Media Exchange)
   socket.on('app:register', ({ nickname, networkMode, activeTab }) => {
     const cleanNick = (typeof nickname === 'string' ? nickname : '').trim().slice(0, 24) || 'Участник';
     const cleanMode: NetworkConnectionMode = networkMode === 'lan' ? 'lan' : 'host';
@@ -2125,7 +2314,7 @@ io.on('connection', (socket) => {
     socket.emit('app:init', {
       users: Array.from(onlineAppUsers.values()),
       selfLanGroupHash: lanGroupHash,
-      globalChatHistory: globalChatMessages,
+      globalChatHistory: [],
     });
 
     broadcastAppUsers();
@@ -2135,12 +2324,14 @@ io.on('connection', (socket) => {
     const user = onlineAppUsers.get(socket.id);
     if (!user) return;
     let changed = false;
+    let nickChanged = false;
 
     if (typeof nickname === 'string') {
       const cleanNick = nickname.trim().slice(0, 24);
       if (cleanNick && cleanNick !== user.nickname) {
         user.nickname = cleanNick;
         changed = true;
+        nickChanged = true;
       }
     }
     if (networkMode === 'host' || networkMode === 'lan') {
@@ -2159,11 +2350,71 @@ io.on('connection', (socket) => {
     if (changed) {
       broadcastAppUsers();
     }
+    if (nickChanged) {
+      const cKey = socketChatRoom.get(socket.id);
+      if (cKey) broadcastChatRoomUsers(cKey);
+      const pKey = socketP2PRoom.get(socket.id);
+      if (pKey) broadcastP2PRoomUsers(pKey);
+    }
+  });
+
+  socket.on('chat_room:create', () => {
+    if (!onlineAppUsers.has(socket.id)) return;
+    const code = generate4DigitCode((c) => chatRooms.has(`code:${c}`));
+    joinChatRoom(`code:${code}`, code, false);
+  });
+
+  socket.on('chat_room:join', ({ code }) => {
+    if (!onlineAppUsers.has(socket.id)) return;
+    const cleanCode = typeof code === 'string' ? code.trim() : '';
+    if (!FOUR_DIGIT_CODE_RE.test(cleanCode)) {
+      socket.emit('error:notification', { message: 'Введите код чата из 4 цифр (например: 4829).' });
+      return;
+    }
+    joinChatRoom(`code:${cleanCode}`, cleanCode, false);
+  });
+
+  socket.on('chat_room:join_lan', () => {
+    if (!onlineAppUsers.has(socket.id)) return;
+    joinChatRoom(`lan:${lanGroupHash || 'local'}`, null, true);
+  });
+
+  socket.on('chat_room:leave', () => {
+    leaveChatRoom();
+    socket.emit('chat_room:left');
+  });
+
+  socket.on('p2p_room:create', () => {
+    if (!onlineAppUsers.has(socket.id)) return;
+    const code = generate4DigitCode((c) => p2pRooms.has(`code:${c}`));
+    joinP2PRoom(`code:${code}`, code, false);
+  });
+
+  socket.on('p2p_room:join', ({ code }) => {
+    if (!onlineAppUsers.has(socket.id)) return;
+    const cleanCode = typeof code === 'string' ? code.trim() : '';
+    if (!FOUR_DIGIT_CODE_RE.test(cleanCode)) {
+      socket.emit('error:notification', { message: 'Введите код обмена из 4 цифр (например: 7315).' });
+      return;
+    }
+    joinP2PRoom(`code:${cleanCode}`, cleanCode, false);
+  });
+
+  socket.on('p2p_room:join_lan', () => {
+    if (!onlineAppUsers.has(socket.id)) return;
+    joinP2PRoom(`lan:${lanGroupHash || 'local'}`, null, true);
+  });
+
+  socket.on('p2p_room:leave', () => {
+    leaveP2PRoom();
+    socket.emit('p2p_room:left');
   });
 
   socket.on('global_chat:send', ({ text, replyTo, stickerId }) => {
     const user = onlineAppUsers.get(socket.id);
-    if (!user) return;
+    const chatRoomKey = socketChatRoom.get(socket.id);
+    const chatRoom = chatRoomKey ? chatRooms.get(chatRoomKey) : undefined;
+    if (!user || !chatRoom) return;
 
     const cleanReplyTo = sanitizeReplyTo(replyTo);
     const stickerUrl = resolveStickerUrl(stickerId);
@@ -2180,8 +2431,8 @@ io.on('connection', (socket) => {
         stickerUrl,
         replyTo: cleanReplyTo,
       };
-      pushGlobalChatMessage(stickerMsg);
-      io.to(APP_LOBBY_ROOM).emit('global_chat:message', stickerMsg);
+      pushChatRoomMessage(chatRoom, stickerMsg);
+      io.to(`chat:${chatRoom.roomKey}`).emit('global_chat:message', stickerMsg);
       return;
     }
 
@@ -2197,24 +2448,27 @@ io.on('connection', (socket) => {
       type: 'message',
       replyTo: cleanReplyTo,
     };
-    pushGlobalChatMessage(message);
-    io.to(APP_LOBBY_ROOM).emit('global_chat:message', message);
+    pushChatRoomMessage(chatRoom, message);
+    io.to(`chat:${chatRoom.roomKey}`).emit('global_chat:message', message);
   });
 
   socket.on('global_chat:delete', ({ messageId }) => {
-    if (!messageId) return;
-    const idx = globalChatMessages.findIndex((m) => m.id === messageId && m.userId === socket.id);
+    const chatRoomKey = socketChatRoom.get(socket.id);
+    const chatRoom = chatRoomKey ? chatRooms.get(chatRoomKey) : undefined;
+    if (!messageId || !chatRoom) return;
+    const idx = chatRoom.messages.findIndex((m) => m.id === messageId && m.userId === socket.id);
     if (idx === -1) return;
-    const [removed] = globalChatMessages.splice(idx, 1);
+    const [removed] = chatRoom.messages.splice(idx, 1);
     if (removed.media?.id) {
-      pruneGlobalChatMediaByIds([removed.media.id]);
+      pruneChatRoomMediaByIds(chatRoom, [removed.media.id]);
     }
-    io.to(APP_LOBBY_ROOM).emit('global_chat:deleted', { messageId });
+    io.to(`chat:${chatRoom.roomKey}`).emit('global_chat:deleted', { messageId });
   });
 
   socket.on('global_p2p:offer', (payload) => {
     const sender = onlineAppUsers.get(socket.id);
-    if (!sender || !payload || typeof payload !== 'object') return;
+    const senderP2PKey = socketP2PRoom.get(socket.id);
+    if (!sender || !senderP2PKey || !payload || typeof payload !== 'object') return;
     const { transferId, fileName, size, mimeType, targetUserIds } = payload;
     if (
       typeof transferId !== 'string' ||
@@ -2230,7 +2484,11 @@ io.on('connection', (socket) => {
     const cleanTargets = Array.from(
       new Set(
         targetUserIds.filter(
-          (id): id is string => typeof id === 'string' && id !== socket.id && onlineAppUsers.has(id)
+          (id): id is string =>
+            typeof id === 'string' &&
+            id !== socket.id &&
+            onlineAppUsers.has(id) &&
+            socketP2PRoom.get(id) === senderP2PKey
         )
       )
     ).slice(0, 25);
@@ -2299,16 +2557,7 @@ io.on('connection', (socket) => {
     });
   });
 
-  // Join Room
-  socket.on('room:join', ({ roomId, nickname, hostToken }) => {
-    const cleanRoomId = typeof roomId === 'string' ? roomId.trim().toLowerCase() : '';
-    if (!isValidRoomId(cleanRoomId)) {
-      socket.emit('error:notification', {
-        message: 'Некорректный ID комнаты (допустимы латинские буквы, цифры, _ и - от 3 до 24 символов).',
-      });
-      return;
-    }
-
+  const joinVideoRoomInternal = (cleanRoomId: string, nickname: string, hostToken?: string) => {
     if (currentRoomId && currentRoomId !== cleanRoomId) {
       leaveCurrentVideoRoom();
     }
@@ -2322,7 +2571,7 @@ io.on('connection', (socket) => {
 
     let room = rooms.get(cleanRoomId);
     if (!room) {
-      // Auto-create room if joining direct link
+      // Auto-create room if joining direct link or LAN Wi-Fi shared room
       room = {
         roomId: cleanRoomId,
         hostId: socket.id,
@@ -2389,6 +2638,24 @@ io.on('connection', (socket) => {
       timestamp: Date.now(),
       type: 'system',
     });
+  };
+
+  // Join Room by 4-digit code (Host mode)
+  socket.on('room:join', ({ roomId, nickname, hostToken }) => {
+    const cleanRoomId = typeof roomId === 'string' ? roomId.trim().toLowerCase() : '';
+    if (!isValidRoomId(cleanRoomId)) {
+      socket.emit('error:notification', {
+        message: 'Некорректный код комнаты (используйте 4-значный код или ссылку-приглашение).',
+      });
+      return;
+    }
+    joinVideoRoomInternal(cleanRoomId, nickname, hostToken);
+  });
+
+  // Join shared Wi-Fi Room without code (LAN mode)
+  socket.on('room:join_lan', ({ nickname, hostToken }) => {
+    const lanRoomId = `lan-${lanGroupHash || 'local'}`;
+    joinVideoRoomInternal(lanRoomId, nickname, hostToken);
   });
 
   // Change nickname directly in lobby without leaving room
@@ -2400,6 +2667,10 @@ io.on('connection', (socket) => {
     if (appUser && appUser.nickname !== newNick) {
       appUser.nickname = newNick;
       broadcastAppUsers();
+      const cKey = socketChatRoom.get(socket.id);
+      if (cKey) broadcastChatRoomUsers(cKey);
+      const pKey = socketP2PRoom.get(socket.id);
+      if (pKey) broadcastP2PRoomUsers(pKey);
     }
 
     if (!currentRoomId) return;
@@ -2465,11 +2736,11 @@ io.on('connection', (socket) => {
     });
   });
 
-  // Host: Play
+  // Playback: Play (any room participant)
   socket.on('host:play', ({ currentTime }) => {
     if (!currentRoomId) return;
     const room = rooms.get(currentRoomId);
-    if (!room || room.hostId !== socket.id) return;
+    if (!room || !room.users[socket.id]) return;
 
     room.lastActivityAt = Date.now();
     room.playbackState.isPlaying = true;
@@ -2488,11 +2759,11 @@ io.on('connection', (socket) => {
     }
   });
 
-  // Host: Pause
+  // Playback: Pause (any room participant)
   socket.on('host:pause', ({ currentTime }) => {
     if (!currentRoomId) return;
     const room = rooms.get(currentRoomId);
-    if (!room || room.hostId !== socket.id) return;
+    if (!room || !room.users[socket.id]) return;
 
     room.lastActivityAt = Date.now();
     room.playbackState.isPlaying = false;
@@ -2504,11 +2775,11 @@ io.on('connection', (socket) => {
     });
   });
 
-  // Host: Seek
+  // Playback: Seek (any room participant)
   socket.on('host:seek', ({ targetTime }) => {
     if (!currentRoomId) return;
     const room = rooms.get(currentRoomId);
-    if (!room || room.hostId !== socket.id) return;
+    if (!room || !room.users[socket.id]) return;
 
     room.lastActivityAt = Date.now();
     room.playbackState.currentTime = targetTime;
@@ -2519,11 +2790,12 @@ io.on('connection', (socket) => {
     });
   });
 
-  // Host: Force Play (override viewer buffering locks)
+  // Playback: Force Play (any room participant can override viewer buffering locks)
   socket.on('host:force_play', () => {
     if (!currentRoomId) return;
     const room = rooms.get(currentRoomId);
-    if (!room || room.hostId !== socket.id) return;
+    const actor = room?.users[socket.id];
+    if (!room || !actor) return;
 
     room.playbackState.isSystemPausedForBuffering = false;
     room.playbackState.isPlaying = true;
@@ -2539,7 +2811,7 @@ io.on('connection', (socket) => {
       id: uuidv4(),
       userId: 'system',
       nickname: 'Система',
-      text: '⚡ Хост запустил воспроизведение принудительно',
+      text: `⚡ ${actor.nickname} запустил воспроизведение принудительно`,
       timestamp: Date.now(),
       type: 'system',
     });
@@ -2550,11 +2822,11 @@ io.on('connection', (socket) => {
     }
   });
 
-  // Host: Change Track
+  // Playlist: Change Track (any room participant)
   socket.on('host:change_track', ({ trackIndex }) => {
     if (!currentRoomId) return;
     const room = rooms.get(currentRoomId);
-    if (!room || room.hostId !== socket.id) return;
+    if (!room || !room.users[socket.id]) return;
 
     if (trackIndex >= 0 && trackIndex < room.playlist.length) {
       room.currentTrackIndex = trackIndex;
@@ -2576,11 +2848,12 @@ io.on('connection', (socket) => {
     }
   });
 
-  // Host: Add local-only or P2P-only tracks (zero upload / zero server disk usage)
+  // Playlist: Add local-only or P2P-only tracks (any room participant)
   socket.on('host:add_local_tracks', ({ tracks, mode }) => {
     if (!currentRoomId || !Array.isArray(tracks) || tracks.length === 0) return;
     const room = rooms.get(currentRoomId);
-    if (!room || room.hostId !== socket.id) return;
+    const actor = room?.users[socket.id];
+    if (!room || !actor) return;
 
     const resolvedMode: 'local' | 'p2p' = mode === 'p2p' ? 'p2p' : 'local';
     room.lastActivityAt = Date.now();
@@ -2644,14 +2917,15 @@ io.on('connection', (socket) => {
       currentTrackIndex: room.currentTrackIndex,
     });
 
+    const adderName = actor.nickname || 'Участник';
     const noticeText =
       resolvedMode === 'p2p'
         ? addedItems.length === 1
-          ? `📡 Хост запустил P2P-раздачу (без загрузки на сервер): "${addedItems[0].originalName}"`
-          : `📡 Хост запустил P2P-раздачу видео (${addedItems.length} шт.) напрямую между участниками`
+          ? `📡 ${adderName} запустил P2P-раздачу (без загрузки на сервер): "${addedItems[0].originalName}"`
+          : `📡 ${adderName} запустил P2P-раздачу видео (${addedItems.length} шт.) напрямую между участниками`
         : addedItems.length === 1
-        ? `📁 Хост добавил локальное видео (без загрузки на сервер): "${addedItems[0].originalName}"`
-        : `📁 Хост добавил локальных видео (без загрузки на сервер): ${addedItems.length} шт.`;
+        ? `📁 ${adderName} добавил локальное видео (без загрузки на сервер): "${addedItems[0].originalName}"`
+        : `📁 ${adderName} добавил локальных видео (без загрузки на сервер): ${addedItems.length} шт.`;
 
     io.to(currentRoomId).emit('chat:message', {
       id: uuidv4(),
@@ -2663,11 +2937,11 @@ io.on('connection', (socket) => {
     });
   });
 
-  // Host: Reorder Playlist
+  // Playlist: Reorder (any room participant)
   socket.on('host:reorder_playlist', ({ newOrderIds }) => {
     if (!currentRoomId) return;
     const room = rooms.get(currentRoomId);
-    if (!room || room.hostId !== socket.id) return;
+    if (!room || !room.users[socket.id]) return;
 
     const currentTrack = room.playlist[room.currentTrackIndex];
     const itemMap = new Map(room.playlist.map((item) => [item.id, item]));
@@ -2694,11 +2968,11 @@ io.on('connection', (socket) => {
     }
   });
 
-  // Host: Delete Track
+  // Playlist: Delete Track (any room participant)
   socket.on('host:delete_track', async ({ fileId }) => {
     if (!currentRoomId) return;
     const room = rooms.get(currentRoomId);
-    if (!room || room.hostId !== socket.id) return;
+    if (!room || !room.users[socket.id]) return;
 
     const index = room.playlist.findIndex((item) => item.id === fileId);
     if (index === -1) return;
@@ -3189,11 +3463,11 @@ io.on('connection', (socket) => {
     }
   });
 
-  // Host upload progress broadcast (throttled on client)
+  // Upload progress broadcast (throttled on client, any room participant)
   socket.on('upload:progress', ({ fileId, fileName, percent, status }) => {
     if (!currentRoomId || !fileId) return;
     const room = rooms.get(currentRoomId);
-    if (!room || room.hostId !== socket.id) return;
+    if (!room || !room.users[socket.id]) return;
 
     const user = room.users[socket.id];
     const validStatus =
@@ -3220,7 +3494,7 @@ io.on('connection', (socket) => {
   socket.on('upload:clear', ({ fileId }) => {
     if (!currentRoomId) return;
     const room = rooms.get(currentRoomId);
-    if (!room || room.hostId !== socket.id) return;
+    if (!room || !room.users[socket.id]) return;
 
     if (!fileId || room.activeUpload?.fileId === fileId) {
       room.activeUpload = null;
@@ -3275,6 +3549,8 @@ io.on('connection', (socket) => {
   // Disconnect & Auto Host Migration
   socket.on('disconnect', () => {
     leaveCurrentVideoRoom();
+    leaveChatRoom();
+    leaveP2PRoom();
     if (onlineAppUsers.delete(socket.id)) {
       broadcastAppUsers();
     }
