@@ -1,4 +1,34 @@
 export type VoiceMode = 'text' | 'voice';
+export type AppRoomTab = 'video' | 'chat' | 'p2p';
+export type NetworkConnectionMode = 'host' | 'lan';
+
+export interface AppUserPresence {
+  id: string;
+  nickname: string;
+  networkMode: NetworkConnectionMode;
+  lanGroupHash: string;
+  activeTab: AppRoomTab;
+  inVideoRoomId?: string | null;
+  joinedAt: number;
+}
+
+export interface GlobalP2POfferPayload {
+  transferId: string;
+  fileName: string;
+  size: number;
+  mimeType: string;
+}
+
+export interface GlobalP2PIncomingOffer extends GlobalP2POfferPayload {
+  fromUserId: string;
+  fromNickname: string;
+}
+
+export interface GlobalP2PDecisionPayload {
+  transferId: string;
+  accepted: boolean;
+  reason?: string;
+}
 
 export interface User {
   id: string;          // Socket.id
@@ -156,7 +186,23 @@ export interface VoiceSignalPayload {
 }
 
 export interface ClientToServerEvents {
+  'app:register': (payload: {
+    nickname: string;
+    networkMode: NetworkConnectionMode;
+    activeTab: AppRoomTab;
+  }) => void;
+  'app:update_state': (payload: {
+    nickname?: string;
+    networkMode?: NetworkConnectionMode;
+    activeTab?: AppRoomTab;
+  }) => void;
+  'global_chat:send': (payload: { text: string; replyTo?: ChatReplyRef; stickerId?: string }) => void;
+  'global_chat:delete': (payload: { messageId: string }) => void;
+  'global_p2p:offer': (payload: GlobalP2POfferPayload & { targetUserIds: string[] }) => void;
+  'global_p2p:decision': (payload: GlobalP2PDecisionPayload & { targetUserId: string }) => void;
+  'global_p2p:signal': (payload: P2PSignalPayload & { targetUserId: string; transferId: string }) => void;
   'room:join': (payload: { roomId: string; nickname: string; hostToken?: string }) => void;
+  'room:leave': () => void;
   'user:change_nickname': (payload: { nickname: string }) => void;
   'user:set_prefix': (payload: { targetUserId: string; prefix: string }) => void;
   'sync:time_ping': (payload: { clientSentAt: number }) => void;
@@ -206,6 +252,18 @@ export interface ClientToServerEvents {
 }
 
 export interface ServerToClientEvents {
+  'app:init': (payload: {
+    users: AppUserPresence[];
+    selfLanGroupHash: string;
+    globalChatHistory: ChatMessage[];
+  }) => void;
+  'app:users_updated': (payload: { users: AppUserPresence[] }) => void;
+  'global_chat:message': (message: ChatMessage) => void;
+  'global_chat:deleted': (payload: { messageId: string }) => void;
+  'global_chat:media_pruned': (payload: { deletedMediaIds: string[] }) => void;
+  'global_p2p:offer': (payload: GlobalP2PIncomingOffer) => void;
+  'global_p2p:decision': (payload: GlobalP2PDecisionPayload & { fromUserId: string }) => void;
+  'global_p2p:signal': (payload: P2PSignalPayload & { fromUserId: string; transferId: string }) => void;
   'room:init_state': (state: RoomState) => void;
   'room:user_joined': (user: User) => void;
   'room:user_left': (payload: { userId: string; newHostId?: string }) => void;

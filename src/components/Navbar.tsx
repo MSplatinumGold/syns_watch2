@@ -24,17 +24,24 @@ import {
   Bell,
   Server,
   ChevronDown,
+  Film,
+  Share2,
 } from 'lucide-react';
 import { copyToClipboard } from '../utils/format.ts';
 import { APP_VERSION, CHANGELOG } from '../utils/changelog.ts';
 import { UI_THEMES, type UiThemeId } from '../utils/themes.ts';
 import type { MechanicsTabId } from '../utils/mechanics.ts';
-import type { VoiceMode } from '../types/watchparty.ts';
+import type { AppRoomTab, VoiceMode } from '../types/watchparty.ts';
 import { buildRoomInviteUrl, type ServerConfigSnapshot } from '../utils/serverConfig.ts';
 import { ServerConfigPanel } from './ServerConfigPanel.tsx';
 
 interface NavbarProps {
-  roomId: string;
+  roomId: string | null;
+  activeAppTab: AppRoomTab;
+  onSelectAppTab: (tab: AppRoomTab) => void;
+  globalChatUnread?: number;
+  pendingP2PIncomingCount?: number;
+  globalOnlineCount?: number;
   isHost: boolean;
   nickname: string;
   userCount: number;
@@ -76,6 +83,11 @@ interface NavbarProps {
 
 export const Navbar: React.FC<NavbarProps> = ({
   roomId,
+  activeAppTab,
+  onSelectAppTab,
+  globalChatUnread = 0,
+  pendingP2PIncomingCount = 0,
+  globalOnlineCount = 0,
   isHost,
   nickname,
   userCount,
@@ -155,6 +167,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   }, [showSettings]);
 
   const handleCopyLink = async () => {
+    if (!roomId) return;
     const inviteUrl = buildRoomInviteUrl(roomId);
     const ok = await copyToClipboard(inviteUrl);
     if (ok) {
@@ -183,80 +196,158 @@ export const Navbar: React.FC<NavbarProps> = ({
   const videoPriorityPart = 100 - voicePriorityRatio;
   const voicePriorityPart = voicePriorityRatio;
 
+  const appTabsNav = (
+    <nav
+      aria-label="Основные разделы"
+      className="flex items-center p-0.5 bg-neutral-900 border border-neutral-800 rounded-xl overflow-x-auto max-w-full"
+    >
+      <button
+        type="button"
+        onClick={() => onSelectAppTab('video')}
+        className={`min-h-[34px] px-2.5 sm:px-3 py-1 rounded-lg text-[11px] sm:text-xs font-semibold transition cursor-pointer flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+          activeAppTab === 'video'
+            ? 'bg-neutral-800 text-white shadow'
+            : 'text-neutral-400 hover:text-white'
+        }`}
+      >
+        <Film className={`w-3.5 h-3.5 shrink-0 ${activeAppTab === 'video' ? 'text-rose-400' : ''}`} />
+        <span>Просмотр видео</span>
+      </button>
+
+      <button
+        type="button"
+        onClick={() => onSelectAppTab('chat')}
+        className={`min-h-[34px] px-2.5 sm:px-3 py-1 rounded-lg text-[11px] sm:text-xs font-semibold transition cursor-pointer flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+          activeAppTab === 'chat'
+            ? 'bg-neutral-800 text-white shadow'
+            : 'text-neutral-400 hover:text-white'
+        }`}
+      >
+        <MessageSquare className={`w-3.5 h-3.5 shrink-0 ${activeAppTab === 'chat' ? 'text-rose-400' : ''}`} />
+        <span>Чат</span>
+        {globalChatUnread > 0 && activeAppTab !== 'chat' && (
+          <span className="px-1.5 py-0.2 rounded-full bg-rose-600 text-white text-[10px] font-bold tabular-nums">
+            {globalChatUnread > 99 ? '99+' : globalChatUnread}
+          </span>
+        )}
+      </button>
+
+      <button
+        type="button"
+        onClick={() => onSelectAppTab('p2p')}
+        className={`min-h-[34px] px-2.5 sm:px-3 py-1 rounded-lg text-[11px] sm:text-xs font-semibold transition cursor-pointer flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+          activeAppTab === 'p2p'
+            ? 'bg-neutral-800 text-white shadow'
+            : 'text-neutral-400 hover:text-white'
+        }`}
+      >
+        <Share2 className={`w-3.5 h-3.5 shrink-0 ${activeAppTab === 'p2p' ? 'text-rose-400' : ''}`} />
+        <span>Обмен медиа</span>
+        {pendingP2PIncomingCount > 0 && activeAppTab !== 'p2p' && (
+          <span className="px-1.5 py-0.2 rounded-full bg-emerald-600 text-white text-[10px] font-bold tabular-nums animate-pulse">
+            {pendingP2PIncomingCount}
+          </span>
+        )}
+      </button>
+    </nav>
+  );
+
   return (
-    <header className="min-h-[calc(3rem+var(--safe-top))] md:min-h-[calc(3.5rem+var(--safe-top))] pt-[var(--safe-top)] pl-[max(0.625rem,var(--safe-left))] pr-[max(0.625rem,var(--safe-right))] md:pl-[max(1rem,var(--safe-left))] md:pr-[max(1rem,var(--safe-right))] border-b border-neutral-800 bg-neutral-950/90 backdrop-blur-md flex items-center justify-between gap-2 shrink-0 z-30">
-      {/* Left: Voice / Text Chat Mode Toggle (if voice enabled) or compact brand label */}
-      <div className="flex items-center shrink-0">
-        {onSwitchVoiceMode ? (
-          <button
-            type="button"
-            onClick={() => onSwitchVoiceMode(voiceMode === 'text' ? 'voice' : 'text')}
-            className={`px-2.5 py-1.5 rounded-lg border text-[11px] sm:text-xs font-medium transition cursor-pointer flex items-center gap-1.5 ${
-              voiceMode === 'voice'
-                ? 'bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-500/40 text-emerald-300'
-                : 'bg-neutral-900 hover:bg-neutral-800 border-neutral-800 text-neutral-200 hover:text-white'
-            }`}
-            title={
-              voiceMode === 'text'
-                ? 'Переключиться в голосовой чат'
-                : 'Вернуться в текстовый чат (микрофон выключится)'
-            }
-          >
-            {voiceMode === 'text' ? (
-              <>
-                <Mic className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                <span>Голосовой чат</span>
-              </>
-            ) : (
-              <>
-                <MessageSquare className="w-3.5 h-3.5 text-rose-400 shrink-0" />
-                <span>Текстовый чат</span>
-                {isMicOn && (
-                  <span
-                    className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                      isSelfSpeaking ? 'bg-emerald-400 animate-ping' : 'bg-emerald-400'
-                    }`}
-                  />
-                )}
-              </>
-            )}
-          </button>
-        ) : (
-          <div className="flex items-center gap-1.5 px-2 py-1 rounded-lg bg-neutral-900/70 border border-neutral-800/80 text-xs font-semibold text-neutral-200">
-            <span className="w-2 h-2 rounded-full bg-rose-500 shrink-0" />
-            <span className="hidden sm:inline">SyncWatch</span>
+    <header className="pt-[var(--safe-top)] pl-[max(0.625rem,var(--safe-left))] pr-[max(0.625rem,var(--safe-right))] md:pl-[max(1rem,var(--safe-left))] md:pr-[max(1rem,var(--safe-right))] border-b border-neutral-800 bg-neutral-950/90 backdrop-blur-md flex flex-col shrink-0 z-30">
+      <div className="h-12 md:h-14 flex items-center justify-between gap-2">
+        {/* Left: Voice toggle (only in active video room) or compact brand label */}
+        <div className="flex items-center gap-2 shrink-0">
+          {roomId && activeAppTab === 'video' && onSwitchVoiceMode ? (
+            <button
+              type="button"
+              onClick={() => onSwitchVoiceMode(voiceMode === 'text' ? 'voice' : 'text')}
+              className={`px-2.5 py-1.5 rounded-lg border text-[11px] sm:text-xs font-medium transition cursor-pointer flex items-center gap-1.5 ${
+                voiceMode === 'voice'
+                  ? 'bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-500/40 text-emerald-300'
+                  : 'bg-neutral-900 hover:bg-neutral-800 border-neutral-800 text-neutral-200 hover:text-white'
+              }`}
+              title={
+                voiceMode === 'text'
+                  ? 'Переключиться в голосовой чат'
+                  : 'Вернуться в текстовый чат (микрофон выключится)'
+              }
+            >
+              {voiceMode === 'text' ? (
+                <>
+                  <Mic className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                  <span className="hidden sm:inline">Голосовой чат</span>
+                </>
+              ) : (
+                <>
+                  <MessageSquare className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                  <span className="hidden sm:inline">Текстовый чат</span>
+                  {isMicOn && (
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                        isSelfSpeaking ? 'bg-emerald-400 animate-ping' : 'bg-emerald-400'
+                      }`}
+                    />
+                  )}
+                </>
+              )}
+            </button>
+          ) : (
+            <div className="flex items-center gap-1.5 px-2 py-1 rounded-lg bg-neutral-900/70 border border-neutral-800/80 text-xs font-semibold text-neutral-200 whitespace-nowrap">
+              <span className={`w-2 h-2 rounded-full shrink-0 ${isConnected ? 'bg-rose-500' : 'bg-neutral-500'}`} />
+              <span>SyncWatch</span>
+            </div>
+          )}
+        </div>
+
+        {/* Center on desktop: 3 Top App Room Tabs */}
+        <div className="hidden md:flex items-center justify-center min-w-0">
+          {appTabsNav}
+        </div>
+
+        {/* Mobile quick Room ID pill if in a video room */}
+        {roomId && (
+          <div className="flex md:hidden items-center bg-neutral-900 border border-neutral-800 rounded-full pl-2.5 pr-1 py-0.5 min-w-0">
+            <div className="flex items-center gap-1.5 text-xs font-mono text-neutral-300">
+              <Radio className={`w-3 h-3 shrink-0 ${isConnected ? 'text-rose-500 animate-pulse' : 'text-neutral-500'}`} />
+              <strong className="text-white tracking-wider uppercase text-[11px]">{roomId}</strong>
+            </div>
+            <button
+              onClick={handleCopyLink}
+              className="ml-1 p-1 rounded-full hover:bg-neutral-800 text-neutral-400 hover:text-white transition cursor-pointer"
+              title="Скопировать ссылку на комнату"
+            >
+              {copied ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+            </button>
           </div>
         )}
-      </div>
 
-      {/* Center: Room Code Pill & Share */}
-      <div className="flex items-center gap-1.5 min-w-0">
-        <div className="flex items-center bg-neutral-900 border border-neutral-800 rounded-full pl-2.5 pr-1 py-0.5 md:py-1">
-          <div className="flex items-center gap-1.5 text-xs font-mono text-neutral-300">
-            <Radio className={`w-3 h-3 shrink-0 ${isConnected ? 'text-rose-500 animate-pulse' : 'text-neutral-500'}`} />
-            <span className="text-neutral-500 hidden sm:inline">ID:</span>
-            <strong className="text-white tracking-wider uppercase text-[11px] md:text-xs">{roomId}</strong>
-          </div>
-          <button
-            onClick={handleCopyLink}
-            className="ml-1.5 p-1 rounded-full hover:bg-neutral-800 text-neutral-400 hover:text-white transition cursor-pointer"
-            title="Скопировать ссылку на комнату"
+        {/* Right: Room ID (desktop), Online Count, Speedtest & Settings Menu */}
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          {roomId && (
+            <div className="hidden md:flex items-center bg-neutral-900 border border-neutral-800 rounded-full pl-2.5 pr-1 py-1">
+              <div className="flex items-center gap-1.5 text-xs font-mono text-neutral-300">
+                <Radio className={`w-3 h-3 shrink-0 ${isConnected ? 'text-rose-500 animate-pulse' : 'text-neutral-500'}`} />
+                <strong className="text-white tracking-wider uppercase text-xs">{roomId}</strong>
+              </div>
+              <button
+                onClick={handleCopyLink}
+                className="ml-1 p-1 rounded-full hover:bg-neutral-800 text-neutral-400 hover:text-white transition cursor-pointer"
+                title="Скопировать ссылку на комнату"
+              >
+                {copied ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+              </button>
+            </div>
+          )}
+
+          <div
+            className="hidden lg:flex items-center gap-1.5 px-2 py-1 rounded-full bg-neutral-900 border border-neutral-800 text-xs text-neutral-400"
+            title={roomId ? 'Участников в видеокомнате' : 'Пользователей онлайн в приложении'}
           >
-            {copied ? (
-              <Check className="w-3 h-3 text-emerald-400" />
-            ) : (
-              <Copy className="w-3 h-3" />
-            )}
-          </button>
-        </div>
-      </div>
-
-      {/* Right: Online Count & Settings Menu (no nickname or crown in header) */}
-      <div className="flex items-center gap-2 shrink-0">
-        <div className="hidden md:flex items-center gap-1.5 px-2 py-0.5 md:py-1 rounded-full bg-neutral-900 border border-neutral-800 text-xs text-neutral-400">
-          <Users className="w-3.5 h-3.5 text-emerald-400" />
-          <span className="font-mono tabular-nums text-white text-[11px]">{userCount}</span>
-        </div>
+            <Users className="w-3.5 h-3.5 text-emerald-400" />
+            <span className="font-mono tabular-nums text-white text-[11px]">
+              {roomId && activeAppTab === 'video' ? userCount : globalOnlineCount || userCount}
+            </span>
+          </div>
 
         {onOpenSpeedtest && (
           <button
@@ -788,54 +879,56 @@ export const Navbar: React.FC<NavbarProps> = ({
               </div>
               )}
 
-              <div className="pt-2 border-t border-neutral-800 space-y-2">
-                {/* Leave Room (available for any user) */}
-                <button
-                  onClick={() => {
-                    setShowSettings(false);
-                    onLeaveRoom();
-                  }}
-                  className="w-full py-2 px-3 rounded-xl bg-neutral-800 hover:bg-neutral-700 text-neutral-200 hover:text-white text-xs font-semibold transition cursor-pointer flex items-center justify-center gap-2"
-                >
-                  <LogOut className="w-3.5 h-3.5 text-neutral-400" />
-                  <span>Выйти из комнаты</span>
-                </button>
+              {roomId && (
+                <div className="pt-2 border-t border-neutral-800 space-y-2">
+                  {/* Leave Room (available for any user) */}
+                  <button
+                    onClick={() => {
+                      setShowSettings(false);
+                      onLeaveRoom();
+                    }}
+                    className="w-full py-2 px-3 rounded-xl bg-neutral-800 hover:bg-neutral-700 text-neutral-200 hover:text-white text-xs font-semibold transition cursor-pointer flex items-center justify-center gap-2"
+                  >
+                    <LogOut className="w-3.5 h-3.5 text-neutral-400" />
+                    <span>Выйти из видеокомнаты</span>
+                  </button>
 
-                {/* Host: Close Room & Purge */}
-                {isHost && (
-                  <>
-                    {!showCloseConfirm ? (
-                      <button
-                        onClick={() => setShowCloseConfirm(true)}
-                        className="w-full py-2 px-3 rounded-xl bg-rose-950/60 hover:bg-rose-900/80 border border-rose-800/50 text-rose-300 hover:text-white text-xs font-semibold transition cursor-pointer flex items-center justify-center gap-2"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                        <span>Закрыть комнату и удалить файлы</span>
-                      </button>
-                    ) : (
-                      <div className="p-2.5 rounded-xl bg-rose-950/40 border border-rose-600/40 space-y-2">
-                        <p className="text-[11px] text-rose-200 leading-snug">
-                          Отключить всех участников и безвозвратно удалить видео и медиа?
-                        </p>
-                        <div className="flex items-center gap-2">
-                          <button
-                            onClick={handleConfirmClose}
-                            className="flex-1 py-1.5 bg-rose-600 hover:bg-rose-500 text-white rounded-lg text-xs font-bold transition cursor-pointer"
-                          >
-                            Да, удалить
-                          </button>
-                          <button
-                            onClick={() => setShowCloseConfirm(false)}
-                            className="px-3 py-1.5 bg-neutral-800 hover:bg-neutral-700 text-neutral-300 rounded-lg text-xs transition cursor-pointer"
-                          >
-                            Отмена
-                          </button>
+                  {/* Host: Close Room & Purge */}
+                  {isHost && (
+                    <>
+                      {!showCloseConfirm ? (
+                        <button
+                          onClick={() => setShowCloseConfirm(true)}
+                          className="w-full py-2 px-3 rounded-xl bg-rose-950/60 hover:bg-rose-900/80 border border-rose-800/50 text-rose-300 hover:text-white text-xs font-semibold transition cursor-pointer flex items-center justify-center gap-2"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Закрыть комнату и удалить файлы</span>
+                        </button>
+                      ) : (
+                        <div className="p-2.5 rounded-xl bg-rose-950/40 border border-rose-600/40 space-y-2">
+                          <p className="text-[11px] text-rose-200 leading-snug">
+                            Отключить всех участников и безвозвратно удалить видео и медиа?
+                          </p>
+                          <div className="flex items-center gap-2">
+                            <button
+                              onClick={handleConfirmClose}
+                              className="flex-1 py-1.5 bg-rose-600 hover:bg-rose-500 text-white rounded-lg text-xs font-bold transition cursor-pointer"
+                            >
+                              Да, удалить
+                            </button>
+                            <button
+                              onClick={() => setShowCloseConfirm(false)}
+                              className="px-3 py-1.5 bg-neutral-800 hover:bg-neutral-700 text-neutral-300 rounded-lg text-xs transition cursor-pointer"
+                            >
+                              Отмена
+                            </button>
+                          </div>
                         </div>
-                      </div>
-                    )}
-                  </>
-                )}
-              </div>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
                 </>
               ) : (
                 <div className="space-y-3">
@@ -911,6 +1004,12 @@ export const Navbar: React.FC<NavbarProps> = ({
             </div>
           )}
         </div>
+        </div>
+      </div>
+
+      {/* Mobile Bottom Tier inside Header: 3 App Room Tabs */}
+      <div className="md:hidden pb-1.5 flex items-center justify-center">
+        {appTabsNav}
       </div>
     </header>
   );

@@ -1,8 +1,12 @@
 // Dynamic server & beacon URL management for web, mirror domains, and Capacitor Android APK.
 // Ensures only safe http:/https: origins are accepted and reactive subscribers update on switch.
 
+import type { NetworkConnectionMode } from '../types/watchparty.ts';
+
 const KEY_MANUAL_SERVER_URL = 'watchparty_server_url';
 const KEY_SERVER_MODE = 'watchparty_server_mode'; // 'auto' | 'manual'
+const KEY_NETWORK_MODE = 'watchparty_network_mode'; // 'host' | 'lan'
+const KEY_LAN_SERVER_URL = 'watchparty_lan_server_url';
 const KEY_BEACON_URL = 'watchparty_beacon_url';
 const KEY_BEACON_RESOLVED_URL = 'watchparty_beacon_resolved_url';
 const KEY_BEACON_UPDATED_AT = 'watchparty_beacon_updated_at';
@@ -17,12 +21,14 @@ const ENV_DEFAULT_BEACON_URL = normalizeHttpUrl(
   import.meta.env.VITE_BEACON_URL || ''
 );
 
-export type ServerResolutionSource = 'manual' | 'beacon' | 'default' | 'origin';
+export type ServerResolutionSource = 'manual' | 'beacon' | 'default' | 'origin' | 'lan';
 
 export interface ServerConfigSnapshot {
   activeServerUrl: string; // '' means current browser origin
   source: ServerResolutionSource;
   mode: 'auto' | 'manual';
+  networkMode: NetworkConnectionMode;
+  lanServerUrl: string;
   manualServerUrl: string;
   beaconUrl: string;
   beaconResolvedUrl: string;
@@ -143,6 +149,9 @@ export function getServerConfigSnapshot(): ServerConfigSnapshot {
   const rawMode = safeStorageGet(KEY_SERVER_MODE);
   const mode: 'auto' | 'manual' =
     rawMode === 'manual' && manualServerUrl ? 'manual' : 'auto';
+  const rawNetworkMode = safeStorageGet(KEY_NETWORK_MODE);
+  const networkMode: NetworkConnectionMode = rawNetworkMode === 'lan' ? 'lan' : 'host';
+  const lanServerUrl = normalizeServerUrl(safeStorageGet(KEY_LAN_SERVER_URL));
   const storedBeacon = normalizeHttpUrl(safeStorageGet(KEY_BEACON_URL));
   const beaconUrl = storedBeacon || ENV_DEFAULT_BEACON_URL;
   const beaconResolvedUrl = normalizeServerUrl(safeStorageGet(KEY_BEACON_RESOLVED_URL));
@@ -152,7 +161,10 @@ export function getServerConfigSnapshot(): ServerConfigSnapshot {
   let activeServerUrl = '';
   let source: ServerResolutionSource = 'origin';
 
-  if (mode === 'manual' && manualServerUrl) {
+  if (networkMode === 'lan' && lanServerUrl) {
+    activeServerUrl = lanServerUrl;
+    source = 'lan';
+  } else if (mode === 'manual' && manualServerUrl) {
     activeServerUrl = manualServerUrl;
     source = 'manual';
   } else if (beaconResolvedUrl) {
@@ -170,6 +182,8 @@ export function getServerConfigSnapshot(): ServerConfigSnapshot {
     activeServerUrl,
     source,
     mode,
+    networkMode,
+    lanServerUrl,
     manualServerUrl,
     beaconUrl,
     beaconResolvedUrl,
@@ -239,6 +253,119 @@ export function clearManualServerOverride(): void {
   safeStorageSet(KEY_MANUAL_SERVER_URL, '');
   safeStorageSet(KEY_SERVER_MODE, 'auto');
   notifyListeners();
+}
+
+export function setNetworkConnectionMode(networkMode: NetworkConnectionMode): void {
+  safeStorageSet(KEY_NETWORK_MODE, networkMode);
+  notifyListeners();
+}
+
+export function setLanServerUrl(rawUrl: string): { ok: boolean; url: string } {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) {
+    safeStorageSet(KEY_LAN_SERVER_URL, '');
+    notifyListeners();
+    return { ok: true, url: '' };
+  }
+  const withDefaultPort =
+    !/:\d+($|\/)/.test(trimmed) &&
+    /^(https?:\/\/)?(192\.168\.|10\.|172\.(1[6-9]|2\d|3[0-1])\.|localhost|127\.0\.0\.1)/i.test(trimmed)
+      ? `${trimmed.replace(/\/+$/, '')}:3000`
+      : trimmed;
+  const clean = normalizeServerUrl(withDefaultPort);
+  if (!clean) {
+    return { ok: false, url: '' };
+  }
+  safeStorageSet(KEY_LAN_SERVER_URL, clean);
+  safeStorageSet(KEY_NETWORK_MODE, 'lan');
+  notifyListeners();
+  return { ok: true, url: clean };
+}
+
+/**
+ * Attempts to detect local LAN IPv4 prefixes via WebRTC host ICE candidates (best-effort; browsers may mask with mDNS).
+ */
+export async function detectLocalLanSubnets(): Promise<string[]> {
+  const prefixes = new Set<string>();
+  if (typeof window !== 'undefined' && /^(\d{1,3}\.){3}\d{1,3}$/.test(window.location.hostname)) {
+    const parts = window.location.hostname.split('.');
+    prefixes.add(`${parts[0]}.${parts[1]}.${parts[2]}`);
+  }
+  if (typeof RTCPeerConnection === 'function') {
+    try {
+      const pc = new RTCPeerConnection({ iceServers: [] });
+      pc.createDataChannel('lan-probe');
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, 650);
+        pc.onicecandidate = (ev) => {
+          const cand = ev.candidate?.candidate;
+          if (!cand) {
+            clearTimeout(timer);
+            resolve();
+            return;
+          }
+          const match = cand.match(/\b((?:192\.168|10\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01]))\.\d{1,3})\.\d{1,3}\b/);
+          if (match?.[1]) {
+            prefixes.add(match[1]);
+          }
+        };
+      });
+      pc.close();
+    } catch {}
+  }
+  // Common home/office Wi-Fi subnets fallback
+  prefixes.add('192.168.1');
+  prefixes.add('192.168.0');
+  return Array.from(prefixes).slice(0, 3);
+}
+
+/**
+ * Probes local Wi-Fi IP addresses on port 3000 for an active SyncWatch backend (/api/health).
+ */
+export async function scanLocalNetworkServers(
+  onProgress?: (checked: number, total: number) => void
+): Promise<Array<{ url: string; latencyMs: number }>> {
+  const subnets = await detectLocalLanSubnets();
+  const candidates: string[] = [];
+  for (const prefix of subnets) {
+    // Check typical static/router/PC host suffixes first, then remainder of first subnet
+    const priorityOctets = [1, 2, 10, 20, 50, 100, 101, 102, 105, 110, 150, 200];
+    const seen = new Set<number>();
+    for (const o of priorityOctets) {
+      seen.add(o);
+      candidates.push(`http://${prefix}.${o}:3000`);
+    }
+    if (prefix === subnets[0]) {
+      for (let o = 3; o <= 254; o++) {
+        if (!seen.has(o)) {
+          candidates.push(`http://${prefix}.${o}:3000`);
+        }
+      }
+    }
+  }
+
+  const found: Array<{ url: string; latencyMs: number }> = [];
+  const BATCH_SIZE = 32;
+  for (let i = 0; i < candidates.length; i += BATCH_SIZE) {
+    const batch = candidates.slice(i, i + BATCH_SIZE);
+    const results = await Promise.all(
+      batch.map(async (url) => {
+        const res = await testServerConnection(url, 650);
+        if (res.ok && res.latencyMs) {
+          return { url, latencyMs: res.latencyMs };
+        }
+        return null;
+      })
+    );
+    for (const r of results) {
+      if (r) found.push(r);
+    }
+    onProgress?.(Math.min(i + batch.length, candidates.length), candidates.length);
+    if (found.length > 0 && i >= 64) break;
+  }
+  return found.sort((a, b) => a.latencyMs - b.latencyMs);
 }
 
 export function setBeaconUrl(rawUrl: string): { ok: boolean; url: string } {

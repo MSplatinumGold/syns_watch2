@@ -18,13 +18,18 @@ import type {
   ServerToClientEvents,
   DrawPointInput,
   DrawStrokePacket,
+  AppRoomTab,
+  AppUserPresence,
 } from './types/watchparty.ts';
 import { useP2PFileSwarm } from './hooks/useP2PFileSwarm.ts';
+import { useGlobalP2PShare } from './hooks/useGlobalP2PShare.ts';
 import { Navbar } from './components/Navbar.tsx';
 import { VideoPlayer } from './components/VideoPlayer.tsx';
 import { ChatPanel } from './components/ChatPanel.tsx';
 import { PlaylistPanel } from './components/PlaylistPanel.tsx';
 import { ParticipantsPanel } from './components/ParticipantsPanel.tsx';
+import { GlobalChatRoom } from './components/GlobalChatRoom.tsx';
+import { GlobalP2PShareRoom } from './components/GlobalP2PShareRoom.tsx';
 import { JoinModal } from './components/JoinModal.tsx';
 import { SiteMechanicsModal } from './components/SiteMechanicsModal.tsx';
 import { SpeedtestModal } from './components/SpeedtestModal.tsx';
@@ -61,16 +66,39 @@ import {
   GripHorizontal,
   AlertCircle,
   X,
+  UserCheck,
 } from 'lucide-react';
 
 export default function App() {
   const [roomId, setRoomId] = useState<string | null>(null);
-  const [nickname, setNickname] = useState<string>('');
+  const [nickname, setNickname] = useState<string>(() => {
+    try {
+      return (localStorage.getItem('watchparty_nickname') || '').trim().slice(0, 24);
+    } catch {
+      return '';
+    }
+  });
+  const [nicknameDraft, setNicknameDraft] = useState<string>('');
   const [hostToken, setHostToken] = useState<string>('');
   const [socketId, setSocketId] = useState<string>('');
   const [isConnected, setIsConnected] = useState(false);
+  const [socketInstance, setSocketInstance] = useState<
+    Socket<ServerToClientEvents, ClientToServerEvents> | null
+  >(null);
 
-  // Active tab on mobile/desktop right sidebar
+  // Top-level app tabs (Video Watch default, Global Chat, Global P2P Media Exchange)
+  const [activeAppTab, setActiveAppTab] = useState<AppRoomTab>('video');
+  const activeAppTabRef = useRef<AppRoomTab>('video');
+  activeAppTabRef.current = activeAppTab;
+
+  // Global app presence & chat state (available even without joining a video room)
+  const [onlineAppUsers, setOnlineAppUsers] = useState<AppUserPresence[]>([]);
+  const [selfLanGroupHash, setSelfLanGroupHash] = useState<string>('');
+  const [globalChatMessages, setGlobalChatMessages] = useState<ChatMessage[]>([]);
+  const [globalChatUnread, setGlobalChatUnread] = useState<number>(0);
+  const seenGlobalChatIdsRef = useRef<Set<string>>(new Set());
+
+  // Active tab on mobile/desktop right sidebar (inside Video Watch room)
   const [activeTab, setActiveTab] = useState<'chat' | 'playlist' | 'participants'>('chat');
   const [unreadChatCount, setUnreadChatCount] = useState(0);
 
@@ -126,6 +154,10 @@ export default function App() {
   const socketRef = useRef<Socket<ServerToClientEvents, ClientToServerEvents> | null>(null);
   const roomIdRef = useRef<string | null>(null);
   roomIdRef.current = roomId;
+  const hostTokenRef = useRef<string>('');
+  hostTokenRef.current = hostToken;
+  const networkModeRef = useRef(serverConfig.networkMode);
+  networkModeRef.current = serverConfig.networkMode;
   const loadedChatRoomRef = useRef<string | null>(null);
   const seenMessageIdsRef = useRef<Set<string>>(new Set());
   const nicknameRef = useRef<string>('');
@@ -263,6 +295,26 @@ export default function App() {
     },
     [showAppNotice]
   );
+
+  useEffect(() => {
+    try {
+      if (nickname) {
+        localStorage.setItem('watchparty_nickname', nickname);
+      }
+    } catch {}
+  }, [nickname]);
+
+  const {
+    outgoingTransfers: globalP2POutgoing,
+    incomingTransfers: globalP2PIncoming,
+    pendingIncomingCount: globalP2PPendingCount,
+    sendFilesToUsers: sendGlobalP2PFiles,
+    acceptIncomingTransfer: acceptGlobalP2PIncoming,
+    declineIncomingTransfer: declineGlobalP2PIncoming,
+    cancelOutgoingTransfer: cancelGlobalP2POutgoing,
+    dismissIncomingTransfer: dismissGlobalP2PIncoming,
+    dismissOutgoingTransfer: dismissGlobalP2POutgoing,
+  } = useGlobalP2PShare(socketInstance, isConnected);
 
   const {
     downloads: p2pDownloads,
@@ -455,11 +507,11 @@ export default function App() {
 
   const hasNickname = Boolean(nickname);
 
-  // Initialize socket connection when roomId and initial nickname are present
+  // Initialize global socket connection once nickname is known (stays alive across tabs & room join/leave)
   useEffect(() => {
-    if (!roomId || !hasNickname) return;
+    if (!hasNickname) return;
 
-    // Connect to configured remote Render host or current origin
+    // Connect to configured remote Render host, LAN server, or current origin
     const targetSocketUrl = getSocketServerUrl();
     const socketOpts = {
       transports: ['websocket', 'polling'],
@@ -471,6 +523,7 @@ export default function App() {
       : io(socketOpts);
 
     socketRef.current = socket;
+    setSocketInstance(socket);
 
     let pingTimeouts: ReturnType<typeof setTimeout>[] = [];
     let pingInterval: ReturnType<typeof setInterval> | null = null;
@@ -486,12 +539,22 @@ export default function App() {
       if (socket.id) {
         setSocketId(socket.id);
       }
-      // Emit room:join using latest nicknameRef so in-lobby nick changes never reconnect
-      socket.emit('room:join', {
-        roomId,
+
+      // Register in app-wide presence & global chat/P2P lobby
+      socket.emit('app:register', {
         nickname: nicknameRef.current,
-        hostToken: hostToken || undefined,
+        networkMode: networkModeRef.current,
+        activeTab: activeAppTabRef.current,
       });
+
+      // Rejoin active video room if one is open
+      if (roomIdRef.current) {
+        socket.emit('room:join', {
+          roomId: roomIdRef.current,
+          nickname: nicknameRef.current,
+          hostToken: hostTokenRef.current || undefined,
+        });
+      }
 
       // Calibrate clock offset against server time (3 quick probes + periodic refresh)
       bestClockRttRef.current = Infinity;
@@ -520,6 +583,55 @@ export default function App() {
     socket.on('disconnect', () => {
       setIsConnected(false);
       lastEmittedLocalStateRef.current = '';
+    });
+
+    // App-wide presence & global chat initialization
+    socket.on('app:init', ({ users: initUsers, selfLanGroupHash: lanHash, globalChatHistory }) => {
+      if (socket.id) setSocketId(socket.id);
+      setSelfLanGroupHash(lanHash || '');
+      setOnlineAppUsers(initUsers || []);
+      seenGlobalChatIdsRef.current = new Set((globalChatHistory || []).map((m) => m.id));
+      setGlobalChatMessages((globalChatHistory || []).slice(-100));
+    });
+
+    socket.on('app:users_updated', ({ users: updatedUsers }) => {
+      setOnlineAppUsers(updatedUsers || []);
+    });
+
+    socket.on('global_chat:message', (message: ChatMessage) => {
+      if (seenGlobalChatIdsRef.current.has(message.id)) return;
+      seenGlobalChatIdsRef.current.add(message.id);
+      if (seenGlobalChatIdsRef.current.size > 200) {
+        const oldest = seenGlobalChatIdsRef.current.values().next().value;
+        if (oldest) seenGlobalChatIdsRef.current.delete(oldest);
+      }
+      setGlobalChatMessages((prev) => [...prev, message].slice(-100));
+
+      if (
+        chatSoundEnabledRef.current &&
+        message.type !== 'system' &&
+        message.userId !== socket.id
+      ) {
+        playChatNotificationSound();
+      }
+      if (activeAppTabRef.current !== 'chat' && message.userId !== socket.id) {
+        setGlobalChatUnread((cnt) => cnt + 1);
+      }
+    });
+
+    socket.on('global_chat:deleted', ({ messageId }) => {
+      setGlobalChatMessages((prev) => prev.filter((m) => m.id !== messageId));
+    });
+
+    socket.on('global_chat:media_pruned', ({ deletedMediaIds }) => {
+      const deletedSet = new Set(deletedMediaIds);
+      setGlobalChatMessages((prev) =>
+        prev.map((m) =>
+          m.media && deletedSet.has(m.media.id)
+            ? { ...m, media: { ...m.media, expired: true } }
+            : m
+        )
+      );
     });
 
     // Room initial state
@@ -958,8 +1070,22 @@ export default function App() {
       clearOverlayTimers();
       socket.disconnect();
       socketRef.current = null;
+      setSocketInstance(null);
+      setIsConnected(false);
+      setOnlineAppUsers([]);
+      setSelfLanGroupHash('');
     };
-  }, [roomId, hasNickname, hostToken, serverConfig.activeServerUrl, showAppNotice, clearOverlayTimers]);
+  }, [hasNickname, serverConfig.activeServerUrl, showAppNotice, clearOverlayTimers]);
+
+  // Keep server app presence metadata synced when user switches tab, Host/LAN mode, or nickname
+  useEffect(() => {
+    if (!isConnected || !socketRef.current) return;
+    socketRef.current.emit('app:update_state', {
+      activeTab: activeAppTab,
+      networkMode: serverConfig.networkMode,
+      nickname,
+    });
+  }, [isConnected, activeAppTab, serverConfig.networkMode, nickname]);
 
   // Create room flow via HTTP API
   const handleCreateRoom = async (nick: string) => {
@@ -977,7 +1103,15 @@ export default function App() {
         setHostToken(data.hostToken);
         sessionStorage.setItem('watchparty_host_token', data.hostToken);
         setRoomId(data.roomId);
+        setActiveAppTab('video');
         window.history.pushState({}, '', `?room=${data.roomId}`);
+        if (socketRef.current?.connected) {
+          socketRef.current.emit('room:join', {
+            roomId: data.roomId,
+            nickname: nick,
+            hostToken: data.hostToken || undefined,
+          });
+        }
       } else {
         throw new Error('Room ID missing');
       }
@@ -992,10 +1126,18 @@ export default function App() {
     setAppNotice(null);
     setNickname(nick);
     setRoomId(rId);
+    setActiveAppTab('video');
     window.history.pushState({}, '', `?room=${rId}`);
+    if (socketRef.current?.connected) {
+      socketRef.current.emit('room:join', {
+        roomId: rId,
+        nickname: nick,
+        hostToken: hostTokenRef.current || undefined,
+      });
+    }
   };
 
-  // Leave room flow
+  // Leave video room flow (keeps global socket alive for Chat & P2P Media Exchange)
   const handleLeaveRoom = () => {
     clearOverlayTimers();
     clearAllSessionMediaCaches();
@@ -1014,8 +1156,8 @@ export default function App() {
     }
     loadedChatRoomRef.current = null;
     seenMessageIdsRef.current.clear();
-    if (socketRef.current) {
-      socketRef.current.disconnect();
+    if (socketRef.current?.connected) {
+      socketRef.current.emit('room:leave');
     }
     setRoomId(null);
     setRoomState(null);
@@ -1032,7 +1174,15 @@ export default function App() {
     handleLeaveRoom();
   }, [clearOverlayTimers]);
 
-  // Switch tab and reset unread
+  // Switch top-level App Tab (Video Watch, Global Chat, P2P Media Exchange)
+  const handleSelectAppTab = useCallback((tab: AppRoomTab) => {
+    setActiveAppTab(tab);
+    if (tab === 'chat') {
+      setGlobalChatUnread(0);
+    }
+  }, []);
+
+  // Switch tab inside Video Watch room sidebar and reset unread
   const handleSelectTab = (tab: 'chat' | 'playlist' | 'participants') => {
     setActiveTab(tab);
     if (tab === 'chat') {
@@ -1508,6 +1658,23 @@ export default function App() {
     socketRef.current?.emit('host:unpin_message');
   }, []);
 
+  const handleSendGlobalMessage = useCallback(
+    (text: string, replyTo?: ChatReplyRef, stickerId?: string) => {
+      socketRef.current?.emit('global_chat:send', { text, replyTo, stickerId });
+    },
+    []
+  );
+
+  const handleDeleteGlobalMessage = useCallback((messageId: string) => {
+    socketRef.current?.emit('global_chat:delete', { messageId });
+  }, []);
+
+  const handleLocalGlobalMediaSent = useCallback((message: ChatMessage) => {
+    if (seenGlobalChatIdsRef.current.has(message.id)) return;
+    seenGlobalChatIdsRef.current.add(message.id);
+    setGlobalChatMessages((prev) => [...prev, message].slice(-100));
+  }, []);
+
   const handleOpenMechanics = useCallback((tab: MechanicsTabId = 'player') => {
     setMechanicsModal({ open: true, tab });
   }, []);
@@ -1541,28 +1708,12 @@ export default function App() {
     </div>
   ) : null;
 
-  // Not in room -> Show Join/Create Modal
-  if (!roomId || !nickname) {
-    return (
-      <div className="min-h-screen bg-neutral-950 flex flex-col justify-center items-center">
-        {NoticeBanner}
-        <JoinModal
-          initialRoomId={initialUrlRoomId}
-          serverConfig={serverConfig}
-          uiTheme={uiTheme}
-          onChangeUiTheme={setUiTheme}
-          onCreateRoom={handleCreateRoom}
-          onJoinRoom={handleJoinRoom}
-        />
-      </div>
-    );
-  }
-
   const currentTrack = roomState?.playlist[roomState?.currentTrackIndex ?? 0];
   const userCount = roomState ? Object.keys(roomState.users).length : 1;
   const isPortraitMode = orientation === 'portrait' && isTablet;
+  const isInVideoRoom = Boolean(roomId && hasNickname);
 
-  // Tab buttons component for clean reuse
+  // Tab buttons component for Video Watch room sidebar
   const TabNavButtons = (
     <div className="flex p-1 bg-neutral-900 border-neutral-800 rounded-xl shrink-0">
       <button
@@ -1619,7 +1770,7 @@ export default function App() {
   const isTypingInPortraitChat = isPortraitMode && isKeyboardOpen && activeTab === 'chat';
 
   // Tab panel content component (keep panels mounted so ongoing video uploads & drafts persist across tab switches)
-  const TabContent = (
+  const TabContent = isInVideoRoom ? (
     <div className={isTypingInPortraitChat ? 'shrink-0' : 'flex-1 min-h-0 overflow-hidden'}>
       <div className={activeTab === 'chat' ? (isKeyboardOpen ? 'shrink-0' : 'h-full') : 'hidden'}>
         <ChatPanel
@@ -1627,7 +1778,7 @@ export default function App() {
           users={roomState?.users || {}}
           hostId={roomState?.hostId || ''}
           currentUserId={socketId}
-          roomId={roomId}
+          roomId={roomId!}
           isHost={isHost}
           isKeyboardOpen={isKeyboardOpen}
           typingNicknames={Object.values(typingUsers)}
@@ -1651,7 +1802,7 @@ export default function App() {
           playlist={roomState?.playlist || []}
           currentTrackIndex={roomState?.currentTrackIndex || 0}
           isHost={isHost}
-          roomId={roomId}
+          roomId={roomId!}
           hostToken={hostToken}
           socketId={socketId}
           users={roomState?.users || {}}
@@ -1691,7 +1842,7 @@ export default function App() {
           hostId={roomState?.hostId || ''}
           currentUserId={socketId}
           isHost={isHost}
-          roomId={roomId}
+          roomId={roomId!}
           hostCurrentTime={roomState?.playbackState.currentTime || 0}
           currentTrack={currentTrack}
           localTracks={(roomState?.playlist || []).filter(
@@ -1706,6 +1857,50 @@ export default function App() {
         />
       </div>
     </div>
+  ) : null;
+
+  const InlineNicknameCard = (
+    <div className="flex-1 min-h-0 flex items-center justify-center p-4 pb-[calc(1rem+var(--safe-bottom))]">
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          const clean = nicknameDraft.trim().slice(0, 24);
+          if (!clean) return;
+          setNickname(clean);
+          setNicknameDraft('');
+        }}
+        className="w-full max-w-sm bg-neutral-900 border border-neutral-800 rounded-3xl p-6 shadow-2xl space-y-4"
+      >
+        <div className="flex items-center gap-2.5">
+          <div className="w-10 h-10 rounded-2xl bg-rose-500/15 border border-rose-500/30 flex items-center justify-center shrink-0">
+            <UserCheck className="w-5 h-5 text-rose-400" />
+          </div>
+          <div>
+            <h2 className="text-sm font-semibold text-white">Представьтесь</h2>
+            <p className="text-xs text-neutral-400">
+              {activeAppTab === 'chat'
+                ? 'Укажите никнейм, чтобы писать в общий чат'
+                : 'Укажите никнейм, чтобы принимать и отправлять файлы по P2P'}
+            </p>
+          </div>
+        </div>
+        <input
+          type="text"
+          maxLength={24}
+          value={nicknameDraft}
+          onChange={(e) => setNicknameDraft(e.target.value)}
+          placeholder="Ваш никнейм..."
+          className="w-full min-h-[44px] bg-neutral-950 border border-neutral-700 focus:border-rose-500 rounded-xl px-3.5 py-2.5 text-sm text-white placeholder-neutral-500 outline-none transition"
+        />
+        <button
+          type="submit"
+          disabled={!nicknameDraft.trim()}
+          className="w-full min-h-[44px] py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-45 text-white text-sm font-semibold transition cursor-pointer"
+        >
+          Подключиться
+        </button>
+      </form>
+    </div>
   );
 
   return (
@@ -1715,9 +1910,14 @@ export default function App() {
     >
       {NoticeBanner}
 
-      {/* 1. Header (Navbar): compact and responsive */}
+      {/* 1. Persistent Header (Navbar) with Top 3 Room Tabs */}
       <Navbar
-        roomId={roomId}
+        roomId={isInVideoRoom ? roomId : null}
+        activeAppTab={activeAppTab}
+        onSelectAppTab={handleSelectAppTab}
+        globalChatUnread={globalChatUnread}
+        pendingP2PIncomingCount={globalP2PPendingCount}
+        globalOnlineCount={onlineAppUsers.length}
         isHost={isHost}
         nickname={nickname}
         userCount={userCount}
@@ -1740,7 +1940,7 @@ export default function App() {
           handleLeaveRoom();
           showAppNotice(
             newUrl
-              ? `Сервер переключён на ${newUrl.replace(/^https?:\/\//, '')}. Создайте или войдите в комнату заново.`
+              ? `Сервер переключён на ${newUrl.replace(/^https?:\/\//, '')}.`
               : 'Сервер сброшен на текущий домен сайта.',
             'info'
           );
@@ -1752,15 +1952,34 @@ export default function App() {
         onOpenSpeedtest={() => setShowSpeedtest(true)}
       />
 
-      {/* 2. Unified Orientation Layout: VideoPlayer & Sidebar stay mounted across orientation/theater switches */}
-      <main
-        ref={portraitMainRef}
-        className={
-          isPortraitMode
-            ? 'flex-1 flex flex-col min-h-0 overflow-hidden'
-            : 'flex-1 flex flex-row overflow-hidden py-2 md:py-3 pl-[max(0.5rem,var(--safe-left))] pr-[max(0.5rem,var(--safe-right))] md:pl-[max(0.75rem,var(--safe-left))] md:pr-[max(0.75rem,var(--safe-right))] gap-3 w-full min-h-0'
-        }
-      >
+      {/* 2. Video Watch Start Menu (when no video room is joined) */}
+      {!isInVideoRoom && activeAppTab === 'video' && (
+        <JoinModal
+          initialRoomId={initialUrlRoomId}
+          initialNickname={nickname}
+          serverConfig={serverConfig}
+          isConnected={isConnected}
+          currentUserId={socketId}
+          onlineUsers={onlineAppUsers}
+          selfLanGroupHash={selfLanGroupHash}
+          onCreateRoom={handleCreateRoom}
+          onJoinRoom={handleJoinRoom}
+          onSaveNickname={(nick) => setNickname(nick)}
+        />
+      )}
+
+      {/* 3. Active Video Watch Room (kept mounted across tab switches while inside a room) */}
+      {isInVideoRoom && (
+        <main
+          ref={portraitMainRef}
+          className={
+            activeAppTab !== 'video'
+              ? 'hidden'
+              : isPortraitMode
+              ? 'flex-1 flex flex-col min-h-0 overflow-hidden'
+              : 'flex-1 flex flex-row overflow-hidden py-2 md:py-3 pl-[max(0.5rem,var(--safe-left))] pr-[max(0.5rem,var(--safe-right))] md:pl-[max(0.75rem,var(--safe-left))] md:pr-[max(0.75rem,var(--safe-right))] gap-3 w-full min-h-0'
+          }
+        >
         {/* Video Player Stage (always first child so VideoPlayer never unmounts) */}
         <section
           className={
@@ -1936,7 +2155,48 @@ export default function App() {
           {!isPortraitMode && TabNavButtons}
           {TabContent}
         </aside>
-      </main>
+        </main>
+      )}
+
+      {/* 4. Global App Chat Room */}
+      {activeAppTab === 'chat' &&
+        (hasNickname ? (
+          <GlobalChatRoom
+            messages={globalChatMessages}
+            onlineUsers={onlineAppUsers}
+            currentUserId={socketId}
+            selfLanGroupHash={selfLanGroupHash}
+            networkMode={serverConfig.networkMode}
+            isConnected={isConnected}
+            onSendMessage={handleSendGlobalMessage}
+            onDeleteMessage={handleDeleteGlobalMessage}
+            onLocalMediaMessageSent={handleLocalGlobalMediaSent}
+          />
+        ) : (
+          InlineNicknameCard
+        ))}
+
+      {/* 5. Global P2P Media Exchange Room */}
+      {activeAppTab === 'p2p' &&
+        (hasNickname ? (
+          <GlobalP2PShareRoom
+            onlineUsers={onlineAppUsers}
+            currentUserId={socketId}
+            selfLanGroupHash={selfLanGroupHash}
+            networkMode={serverConfig.networkMode}
+            isConnected={isConnected}
+            outgoingTransfers={globalP2POutgoing}
+            incomingTransfers={globalP2PIncoming}
+            onSendFiles={sendGlobalP2PFiles}
+            onAcceptIncoming={acceptGlobalP2PIncoming}
+            onDeclineIncoming={declineGlobalP2PIncoming}
+            onCancelOutgoing={cancelGlobalP2POutgoing}
+            onDismissIncoming={dismissGlobalP2PIncoming}
+            onDismissOutgoing={dismissGlobalP2POutgoing}
+          />
+        ) : (
+          InlineNicknameCard
+        ))}
 
       <SiteMechanicsModal
         isOpen={mechanicsModal.open}

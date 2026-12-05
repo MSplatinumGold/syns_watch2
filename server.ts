@@ -7,7 +7,11 @@ import fsPromises from 'fs/promises';
 import multer from 'multer';
 import { v4 as uuidv4 } from 'uuid';
 import { fileURLToPath } from 'url';
+import crypto from 'crypto';
 import type {
+  AppRoomTab,
+  AppUserPresence,
+  NetworkConnectionMode,
   RoomState,
   User,
   PlaylistItem,
@@ -23,10 +27,34 @@ const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
 const STORAGE_BASE_DIR = path.join(process.cwd(), 'storage', 'rooms');
+const GLOBAL_CHAT_MEDIA_DIR = path.join(process.cwd(), 'storage', 'global_chat_media');
 
-// Ensure base storage directory exists
+// Ensure base storage directories exist
 if (!fs.existsSync(STORAGE_BASE_DIR)) {
   fs.mkdirSync(STORAGE_BASE_DIR, { recursive: true });
+}
+if (!fs.existsSync(GLOBAL_CHAT_MEDIA_DIR)) {
+  fs.mkdirSync(GLOBAL_CHAT_MEDIA_DIR, { recursive: true });
+}
+
+const LAN_HASH_SALT = crypto.randomBytes(16).toString('hex');
+
+function computeLanGroupHash(rawIp: string | undefined): string {
+  let ip = (rawIp || 'unknown').split(',')[0].trim();
+  if (ip.startsWith('::ffff:')) ip = ip.slice(7);
+  if (ip === '::1' || ip === '127.0.0.1' || ip === 'localhost') {
+    ip = 'lan:local';
+  } else {
+    const privateMatch = ip.match(/^(192\.168\.\d{1,3}|10\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3})\.\d{1,3}$/);
+    if (privateMatch?.[1]) {
+      ip = `lan:${privateMatch[1]}`;
+    }
+  }
+  return crypto
+    .createHash('sha256')
+    .update(`${LAN_HASH_SALT}:${ip}`)
+    .digest('hex')
+    .slice(0, 12);
 }
 
 interface ChatMediaEntry {
@@ -456,6 +484,38 @@ const chatMediaStorage = multer.diskStorage({
 
 const chatMediaUpload = multer({
   storage: chatMediaStorage,
+  limits: {
+    fileSize: MAX_CHAT_MEDIA_FILE_SIZE,
+  },
+  fileFilter: (_req, file, cb) => {
+    const isAllowed =
+      (file.mimetype.startsWith('image/') && file.mimetype !== 'image/svg+xml') ||
+      file.mimetype.startsWith('video/') ||
+      file.mimetype.startsWith('audio/');
+    if (!isAllowed) {
+      cb(new Error('Разрешены только изображения (PNG/JPG/GIF/WebP), видео и аудиофайлы'));
+      return;
+    }
+    cb(null, true);
+  },
+});
+
+const globalChatMediaStorage = multer.diskStorage({
+  destination: (_req, _file, cb) => {
+    if (!fs.existsSync(GLOBAL_CHAT_MEDIA_DIR)) {
+      fs.mkdirSync(GLOBAL_CHAT_MEDIA_DIR, { recursive: true });
+    }
+    cb(null, GLOBAL_CHAT_MEDIA_DIR);
+  },
+  filename: (_req, file, cb) => {
+    const mediaId = uuidv4();
+    const ext = path.extname(file.originalname).toLowerCase() || '';
+    cb(null, `${mediaId}${ext}`);
+  },
+});
+
+const globalChatMediaUpload = multer({
+  storage: globalChatMediaStorage,
   limits: {
     fileSize: MAX_CHAT_MEDIA_FILE_SIZE,
   },
@@ -1479,6 +1539,243 @@ app.get('/api/rooms/:roomId/stream/:fileId', async (req, res) => {
 });
 
 // -----------------------------------------------------------------------------
+// Global App Chat (In-Memory Ring Buffer up to 100 messages + 50 MB FIFO Media)
+// -----------------------------------------------------------------------------
+const APP_LOBBY_ROOM = '__app_lobby__';
+const MAX_GLOBAL_CHAT_MESSAGES = 100;
+const MAX_GLOBAL_CHAT_MEDIA_BYTES = 50 * 1024 * 1024;
+const onlineAppUsers = new Map<string, AppUserPresence>();
+const globalChatMessages: ChatMessage[] = [];
+const globalChatMediaFiles: ChatMediaEntry[] = [];
+let globalChatMediaTotalBytes = 0;
+
+function pruneGlobalChatMediaByIds(mediaIds: string[]) {
+  if (mediaIds.length === 0) return;
+  const idSet = new Set(mediaIds);
+  for (let i = globalChatMediaFiles.length - 1; i >= 0; i--) {
+    const entry = globalChatMediaFiles[i];
+    if (idSet.has(entry.id)) {
+      globalChatMediaFiles.splice(i, 1);
+      globalChatMediaTotalBytes = Math.max(0, globalChatMediaTotalBytes - entry.size);
+      fsPromises.unlink(entry.filePath).catch(() => {});
+    }
+  }
+  for (const m of globalChatMessages) {
+    if (m.media && idSet.has(m.media.id)) {
+      m.media = { ...m.media, expired: true };
+    }
+  }
+  io.to(APP_LOBBY_ROOM).emit('global_chat:media_pruned', { deletedMediaIds: mediaIds });
+}
+
+function pushGlobalChatMessage(msg: ChatMessage) {
+  globalChatMessages.push(msg);
+  const evictedMediaIds: string[] = [];
+  while (globalChatMessages.length > MAX_GLOBAL_CHAT_MESSAGES) {
+    const oldest = globalChatMessages.shift();
+    if (oldest?.media?.id) {
+      evictedMediaIds.push(oldest.media.id);
+    }
+  }
+  if (evictedMediaIds.length > 0) {
+    pruneGlobalChatMediaByIds(evictedMediaIds);
+  }
+}
+
+function broadcastAppUsers() {
+  io.to(APP_LOBBY_ROOM).emit('app:users_updated', {
+    users: Array.from(onlineAppUsers.values()),
+  });
+}
+
+app.post('/api/global-chat/upload', (req, res) => {
+  const socketId = (req.headers['x-socket-id'] as string) || '';
+  const appUser = onlineAppUsers.get(socketId);
+  if (!appUser) {
+    res.status(403).json({ error: 'Сначала подключитесь к приложению с никнеймом' });
+    return;
+  }
+
+  globalChatMediaUpload.single('media')(req, res, async (err) => {
+    if (err) {
+      if (err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE') {
+        res.status(413).json({ error: 'Файл превышает лимит 10 МБ' });
+        return;
+      }
+      res.status(400).json({ error: err.message || 'Ошибка загрузки медиафайла' });
+      return;
+    }
+
+    const file = req.file;
+    if (!file) {
+      res.status(400).json({ error: 'Файл не был передан' });
+      return;
+    }
+
+    if (file.size > MAX_CHAT_MEDIA_FILE_SIZE) {
+      await fsPromises.unlink(file.path).catch(() => {});
+      res.status(413).json({ error: 'Файл превышает лимит 10 МБ' });
+      return;
+    }
+
+    const deletedMediaIds: string[] = [];
+    while (
+      globalChatMediaTotalBytes + file.size > MAX_GLOBAL_CHAT_MEDIA_BYTES &&
+      globalChatMediaFiles.length > 0
+    ) {
+      const oldest = globalChatMediaFiles.shift();
+      if (oldest) {
+        globalChatMediaTotalBytes = Math.max(0, globalChatMediaTotalBytes - oldest.size);
+        deletedMediaIds.push(oldest.id);
+        await fsPromises.unlink(oldest.filePath).catch(() => {});
+      }
+    }
+
+    const mediaId = path.basename(file.filename, path.extname(file.filename));
+    globalChatMediaFiles.push({
+      id: mediaId,
+      filename: file.filename,
+      filePath: file.path,
+      size: file.size,
+      createdAt: Date.now(),
+    });
+    globalChatMediaTotalBytes += file.size;
+
+    if (deletedMediaIds.length > 0) {
+      const deletedSet = new Set(deletedMediaIds);
+      for (const m of globalChatMessages) {
+        if (m.media && deletedSet.has(m.media.id)) {
+          m.media = { ...m.media, expired: true };
+        }
+      }
+      io.to(APP_LOBBY_ROOM).emit('global_chat:media_pruned', { deletedMediaIds });
+    }
+
+    let mediaKind: 'image' | 'video' | 'audio' = 'image';
+    if (file.mimetype.startsWith('video/')) mediaKind = 'video';
+    else if (file.mimetype.startsWith('audio/')) mediaKind = 'audio';
+
+    const captionText = typeof req.body?.text === 'string' ? req.body.text.trim().slice(0, 500) : '';
+    let parsedReplyTo: ChatReplyRef | undefined;
+    if (typeof req.body?.replyTo === 'string' && req.body.replyTo.trim()) {
+      try {
+        parsedReplyTo = sanitizeReplyTo(JSON.parse(req.body.replyTo));
+      } catch {}
+    }
+
+    const message: ChatMessage = {
+      id: uuidv4(),
+      userId: socketId,
+      nickname: appUser.nickname,
+      text: captionText,
+      timestamp: Date.now(),
+      type: 'message',
+      media: {
+        id: mediaId,
+        url: `/api/global-chat/media/${file.filename}`,
+        filename: file.filename,
+        originalName: decodeOriginalName(file.originalname),
+        mimeType: file.mimetype,
+        size: file.size,
+        mediaKind,
+      },
+      replyTo: parsedReplyTo,
+    };
+
+    pushGlobalChatMessage(message);
+    const senderSocket = io.sockets.sockets.get(socketId);
+    if (senderSocket) {
+      senderSocket.to(APP_LOBBY_ROOM).emit('global_chat:message', message);
+    } else {
+      io.to(APP_LOBBY_ROOM).emit('global_chat:message', message);
+    }
+
+    res.json({
+      success: true,
+      message,
+    });
+  });
+});
+
+app.get('/api/global-chat/media/:filename', async (req, res) => {
+  const safeFilename = path.basename(req.params.filename);
+  const mediaDir = path.resolve(GLOBAL_CHAT_MEDIA_DIR);
+  const filePath = path.resolve(mediaDir, safeFilename);
+
+  if (!filePath.startsWith(mediaDir + path.sep)) {
+    res.status(403).send('Forbidden');
+    return;
+  }
+
+  let stat: fs.Stats;
+  try {
+    stat = await fsPromises.stat(filePath);
+  } catch {
+    res.status(404).send('Медиафайл удалён или не найден');
+    return;
+  }
+
+  const ext = path.extname(filePath).toLowerCase();
+  const mimeMap: Record<string, string> = {
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.png': 'image/png',
+    '.gif': 'image/gif',
+    '.webp': 'image/webp',
+    '.mp4': 'video/mp4',
+    '.webm': 'video/webm',
+    '.mov': 'video/quicktime',
+    '.ogg': 'audio/ogg',
+    '.mp3': 'audio/mpeg',
+    '.wav': 'audio/wav',
+    '.m4a': 'audio/mp4',
+  };
+  const mimeType = mimeMap[ext] || 'application/octet-stream';
+  const fileSize = stat.size;
+  const range = req.headers.range;
+
+  if (range) {
+    const parts = range.replace(/bytes=/, '').split('-');
+    const start = parseInt(parts[0], 10);
+    const rawEnd = parts[1] ? parseInt(parts[1], 10) : fileSize - 1;
+    const end = Math.min(isNaN(rawEnd) ? fileSize - 1 : rawEnd, fileSize - 1);
+
+    if (isNaN(start) || start >= fileSize || end < start) {
+      res.status(416).set('Content-Range', `bytes */${fileSize}`).send('Requested range not satisfiable');
+      return;
+    }
+
+    const chunksize = end - start + 1;
+    const fileStream = fs.createReadStream(filePath, {
+      start,
+      end,
+      highWaterMark: 256 * 1024,
+    });
+
+    res.writeHead(206, {
+      'Content-Range': `bytes ${start}-${end}/${fileSize}`,
+      'Accept-Ranges': 'bytes',
+      'Content-Length': chunksize,
+      'Content-Type': mimeType,
+      'Cache-Control': 'public, max-age=86400, immutable, no-transform',
+    });
+
+    req.on('close', () => fileStream.destroy());
+    fileStream.pipe(res);
+  } else {
+    res.writeHead(200, {
+      'Content-Length': fileSize,
+      'Content-Type': mimeType,
+      'Accept-Ranges': 'bytes',
+      'Cache-Control': 'public, max-age=86400, immutable, no-transform',
+    });
+    const fileStream = fs.createReadStream(filePath, { highWaterMark: 256 * 1024 });
+    req.on('close', () => fileStream.destroy());
+    fileStream.pipe(res);
+  }
+});
+
+// -----------------------------------------------------------------------------
 // Lightweight Speedtest Endpoints (Zero disk I/O, zero RAM accumulation)
 // -----------------------------------------------------------------------------
 const SPEEDTEST_CHUNK = Buffer.allocUnsafe(256 * 1024).fill(0x55);
@@ -1689,6 +1986,310 @@ app.get('/api/speedtest/host-check', async (_req, res) => {
 
 io.on('connection', (socket) => {
   let currentRoomId: string | null = null;
+  const forwarded = socket.handshake.headers['x-forwarded-for'];
+  const rawSocketIp =
+    (typeof forwarded === 'string' ? forwarded : Array.isArray(forwarded) ? forwarded[0] : '') ||
+    socket.handshake.address;
+  const lanGroupHash = computeLanGroupHash(rawSocketIp);
+
+  const leaveCurrentVideoRoom = () => {
+    if (!currentRoomId) return;
+    const leavingRoomId = currentRoomId;
+    currentRoomId = null;
+    socket.leave(leavingRoomId);
+
+    const appUser = onlineAppUsers.get(socket.id);
+    if (appUser) {
+      appUser.inVideoRoomId = null;
+      broadcastAppUsers();
+    }
+
+    const room = rooms.get(leavingRoomId);
+    if (!room) return;
+
+    const user = room.users[socket.id];
+    delete room.users[socket.id];
+    const remainingUsers = Object.values(room.users);
+
+    if (room.readyCheck && remainingUsers.length > 0) {
+      const nextReady = room.readyCheck.readyUserIds.filter((id) => id !== socket.id);
+      if (nextReady.length !== room.readyCheck.readyUserIds.length) {
+        room.readyCheck.readyUserIds = nextReady;
+        io.to(leavingRoomId).emit('room:ready_check_updated', room.readyCheck);
+      }
+    }
+
+    if (room.hostId === socket.id) {
+      if (remainingUsers.length > 0) {
+        remainingUsers.sort((a, b) => a.joinedAt - b.joinedAt);
+        const newHost = remainingUsers[0];
+        newHost.isHost = true;
+        room.hostId = newHost.id;
+        if (room.activeUpload) {
+          room.activeUpload = null;
+          io.to(leavingRoomId).emit('upload:progress', null);
+        }
+
+        io.to(leavingRoomId).emit('room:host_changed', { hostId: newHost.id });
+        io.to(leavingRoomId).emit('chat:message', {
+          id: uuidv4(),
+          userId: 'system',
+          nickname: 'Система',
+          text: `Пользователь ${user ? user.nickname : 'Хост'} отключился. Новый хост: ${newHost.nickname}`,
+          timestamp: Date.now(),
+          type: 'system',
+        });
+        io.to(leavingRoomId).emit('room:user_left', {
+          userId: socket.id,
+          newHostId: newHost.id,
+        });
+      } else {
+        purgeRoom(leavingRoomId, 'Все участники вышли. Данные комнаты удалены.');
+      }
+    } else {
+      if (user) {
+        io.to(leavingRoomId).emit('room:user_left', { userId: socket.id });
+        io.to(leavingRoomId).emit('chat:message', {
+          id: uuidv4(),
+          userId: 'system',
+          nickname: 'Система',
+          text: `${user.nickname} покинул комнату`,
+          timestamp: Date.now(),
+          type: 'system',
+        });
+
+        if (room.playbackState.isPlaying) {
+          const elapsed = (Date.now() - room.playbackState.lastUpdatedServerTime) / 1000;
+          room.playbackState.currentTime += elapsed;
+          room.playbackState.isPlaying = false;
+          room.playbackState.isSystemPausedForBuffering = true;
+          room.playbackState.lastUpdatedServerTime = Date.now();
+
+          io.to(leavingRoomId).emit('sync:buffering_wait', {
+            waitingForUsers: [`${user.nickname} (потеря связи)`],
+          });
+          io.to(leavingRoomId).emit('sync:pause', {
+            currentTime: room.playbackState.currentTime,
+          });
+          io.to(leavingRoomId).emit('chat:message', {
+            id: uuidv4(),
+            userId: 'system',
+            nickname: 'Система',
+            text: `⚠️ Пауза: проблемы со связью у ${user.nickname}. Нажмите "Force Play", чтобы продолжить без него.`,
+            timestamp: Date.now(),
+            type: 'system',
+          });
+        }
+      }
+
+      if (remainingUsers.length === 0) {
+        purgeRoom(leavingRoomId, 'Все участники вышли. Данные комнаты удалены.');
+      }
+    }
+
+    if (room.playbackState.isSystemPausedForBuffering) {
+      const stillBuffering = Object.values(room.users).some((u) => u.isBuffering);
+      if (!stillBuffering && remainingUsers.length > 0) {
+        room.playbackState.isSystemPausedForBuffering = false;
+        room.playbackState.isPlaying = true;
+        room.playbackState.lastUpdatedServerTime = Date.now();
+
+        io.to(leavingRoomId).emit('sync:buffering_resolved');
+        io.to(leavingRoomId).emit('sync:play', {
+          currentTime: room.playbackState.currentTime,
+          serverTimestamp: Date.now(),
+        });
+      }
+    }
+  };
+
+  // Register global app presence (allows Global Chat and P2P Media Exchange across all connected users)
+  socket.on('app:register', ({ nickname, networkMode, activeTab }) => {
+    const cleanNick = (typeof nickname === 'string' ? nickname : '').trim().slice(0, 24) || 'Участник';
+    const cleanMode: NetworkConnectionMode = networkMode === 'lan' ? 'lan' : 'host';
+    const cleanTab: AppRoomTab =
+      activeTab === 'chat' || activeTab === 'p2p' ? activeTab : 'video';
+
+    socket.join(APP_LOBBY_ROOM);
+    const existing = onlineAppUsers.get(socket.id);
+    onlineAppUsers.set(socket.id, {
+      id: socket.id,
+      nickname: cleanNick,
+      networkMode: cleanMode,
+      lanGroupHash,
+      activeTab: cleanTab,
+      inVideoRoomId: currentRoomId ?? existing?.inVideoRoomId ?? null,
+      joinedAt: existing?.joinedAt || Date.now(),
+    });
+
+    socket.emit('app:init', {
+      users: Array.from(onlineAppUsers.values()),
+      selfLanGroupHash: lanGroupHash,
+      globalChatHistory: globalChatMessages,
+    });
+
+    broadcastAppUsers();
+  });
+
+  socket.on('app:update_state', ({ nickname, networkMode, activeTab }) => {
+    const user = onlineAppUsers.get(socket.id);
+    if (!user) return;
+    let changed = false;
+
+    if (typeof nickname === 'string') {
+      const cleanNick = nickname.trim().slice(0, 24);
+      if (cleanNick && cleanNick !== user.nickname) {
+        user.nickname = cleanNick;
+        changed = true;
+      }
+    }
+    if (networkMode === 'host' || networkMode === 'lan') {
+      if (user.networkMode !== networkMode) {
+        user.networkMode = networkMode;
+        changed = true;
+      }
+    }
+    if (activeTab === 'video' || activeTab === 'chat' || activeTab === 'p2p') {
+      if (user.activeTab !== activeTab) {
+        user.activeTab = activeTab;
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      broadcastAppUsers();
+    }
+  });
+
+  socket.on('global_chat:send', ({ text, replyTo, stickerId }) => {
+    const user = onlineAppUsers.get(socket.id);
+    if (!user) return;
+
+    const cleanReplyTo = sanitizeReplyTo(replyTo);
+    const stickerUrl = resolveStickerUrl(stickerId);
+
+    if (stickerUrl && typeof stickerId === 'string') {
+      const stickerMsg: ChatMessage = {
+        id: uuidv4(),
+        userId: socket.id,
+        nickname: user.nickname,
+        text: '',
+        timestamp: Date.now(),
+        type: 'message',
+        stickerId,
+        stickerUrl,
+        replyTo: cleanReplyTo,
+      };
+      pushGlobalChatMessage(stickerMsg);
+      io.to(APP_LOBBY_ROOM).emit('global_chat:message', stickerMsg);
+      return;
+    }
+
+    const cleanText = (text || '').trim().slice(0, 500);
+    if (!cleanText) return;
+
+    const message: ChatMessage = {
+      id: uuidv4(),
+      userId: socket.id,
+      nickname: user.nickname,
+      text: cleanText,
+      timestamp: Date.now(),
+      type: 'message',
+      replyTo: cleanReplyTo,
+    };
+    pushGlobalChatMessage(message);
+    io.to(APP_LOBBY_ROOM).emit('global_chat:message', message);
+  });
+
+  socket.on('global_chat:delete', ({ messageId }) => {
+    if (!messageId) return;
+    const idx = globalChatMessages.findIndex((m) => m.id === messageId && m.userId === socket.id);
+    if (idx === -1) return;
+    const [removed] = globalChatMessages.splice(idx, 1);
+    if (removed.media?.id) {
+      pruneGlobalChatMediaByIds([removed.media.id]);
+    }
+    io.to(APP_LOBBY_ROOM).emit('global_chat:deleted', { messageId });
+  });
+
+  socket.on('global_p2p:offer', (payload) => {
+    const sender = onlineAppUsers.get(socket.id);
+    if (!sender || !payload || typeof payload !== 'object') return;
+    const { transferId, fileName, size, mimeType, targetUserIds } = payload;
+    if (
+      typeof transferId !== 'string' ||
+      !transferId ||
+      typeof fileName !== 'string' ||
+      !Number.isFinite(size) ||
+      size <= 0 ||
+      !Array.isArray(targetUserIds)
+    ) {
+      return;
+    }
+
+    const cleanTargets = Array.from(
+      new Set(
+        targetUserIds.filter(
+          (id): id is string => typeof id === 'string' && id !== socket.id && onlineAppUsers.has(id)
+        )
+      )
+    ).slice(0, 25);
+
+    for (const targetId of cleanTargets) {
+      io.to(targetId).emit('global_p2p:offer', {
+        transferId: transferId.slice(0, 64),
+        fileName: fileName.replace(/[\r\n]+/g, ' ').trim().slice(0, 160) || 'file',
+        size,
+        mimeType: typeof mimeType === 'string' ? mimeType.slice(0, 120) : 'application/octet-stream',
+        fromUserId: socket.id,
+        fromNickname: sender.nickname,
+      });
+    }
+  });
+
+  socket.on('global_p2p:decision', (payload) => {
+    if (!payload || typeof payload !== 'object') return;
+    const { targetUserId, transferId, accepted, reason } = payload;
+    if (
+      typeof targetUserId !== 'string' ||
+      targetUserId === socket.id ||
+      !onlineAppUsers.has(targetUserId) ||
+      typeof transferId !== 'string'
+    ) {
+      return;
+    }
+    io.to(targetUserId).emit('global_p2p:decision', {
+      fromUserId: socket.id,
+      transferId: transferId.slice(0, 64),
+      accepted: Boolean(accepted),
+      reason: typeof reason === 'string' ? reason.slice(0, 120) : undefined,
+    });
+  });
+
+  socket.on('global_p2p:signal', (payload) => {
+    if (!payload || typeof payload !== 'object') return;
+    const { targetUserId, transferId, type, sdp, candidate } = payload;
+    if (
+      typeof targetUserId !== 'string' ||
+      targetUserId === socket.id ||
+      !onlineAppUsers.has(targetUserId) ||
+      typeof transferId !== 'string'
+    ) {
+      return;
+    }
+    if (type !== 'offer' && type !== 'answer' && type !== 'ice-candidate') return;
+    io.to(targetUserId).emit('global_p2p:signal', {
+      fromUserId: socket.id,
+      transferId: transferId.slice(0, 64),
+      type,
+      sdp,
+      candidate,
+    });
+  });
+
+  socket.on('room:leave', () => {
+    leaveCurrentVideoRoom();
+  });
 
   // NTP-style clock skew measurement so PC/mobile clients with unsynced system clocks never loop-seek
   socket.on('sync:time_ping', ({ clientSentAt }) => {
@@ -1708,8 +2309,16 @@ io.on('connection', (socket) => {
       return;
     }
 
+    if (currentRoomId && currentRoomId !== cleanRoomId) {
+      leaveCurrentVideoRoom();
+    }
     currentRoomId = cleanRoomId;
     socket.join(cleanRoomId);
+    const appUser = onlineAppUsers.get(socket.id);
+    if (appUser) {
+      appUser.inVideoRoomId = cleanRoomId;
+      broadcastAppUsers();
+    }
 
     let room = rooms.get(cleanRoomId);
     if (!room) {
@@ -1784,15 +2393,21 @@ io.on('connection', (socket) => {
 
   // Change nickname directly in lobby without leaving room
   socket.on('user:change_nickname', ({ nickname }) => {
+    const newNick = (nickname || '').trim().slice(0, 24);
+    if (!newNick) return;
+
+    const appUser = onlineAppUsers.get(socket.id);
+    if (appUser && appUser.nickname !== newNick) {
+      appUser.nickname = newNick;
+      broadcastAppUsers();
+    }
+
     if (!currentRoomId) return;
     const room = rooms.get(currentRoomId);
     if (!room) return;
 
     const user = room.users[socket.id];
-    if (!user) return;
-
-    const newNick = (nickname || '').trim().slice(0, 24);
-    if (!newNick || newNick === user.nickname) return;
+    if (!user || newNick === user.nickname) return;
 
     const oldNick = user.nickname;
     user.nickname = newNick;
@@ -2659,108 +3274,9 @@ io.on('connection', (socket) => {
 
   // Disconnect & Auto Host Migration
   socket.on('disconnect', () => {
-    if (!currentRoomId) return;
-    const room = rooms.get(currentRoomId);
-    if (!room) return;
-
-    const user = room.users[socket.id];
-    delete room.users[socket.id];
-
-    const remainingUsers = Object.values(room.users);
-
-    if (room.readyCheck && remainingUsers.length > 0) {
-      const nextReady = room.readyCheck.readyUserIds.filter((id) => id !== socket.id);
-      if (nextReady.length !== room.readyCheck.readyUserIds.length) {
-        room.readyCheck.readyUserIds = nextReady;
-        io.to(currentRoomId).emit('room:ready_check_updated', room.readyCheck);
-      }
-    }
-
-    if (room.hostId === socket.id) {
-      if (remainingUsers.length > 0) {
-        // Find user with lowest joinedAt (FIFO)
-        remainingUsers.sort((a, b) => a.joinedAt - b.joinedAt);
-        const newHost = remainingUsers[0];
-        newHost.isHost = true;
-        room.hostId = newHost.id;
-        if (room.activeUpload) {
-          room.activeUpload = null;
-          io.to(currentRoomId).emit('upload:progress', null);
-        }
-
-        io.to(currentRoomId).emit('room:host_changed', { hostId: newHost.id });
-        io.to(currentRoomId).emit('chat:message', {
-          id: uuidv4(),
-          userId: 'system',
-          nickname: 'Система',
-          text: `Пользователь ${user ? user.nickname : 'Хост'} отключился. Новый хост: ${newHost.nickname}`,
-          timestamp: Date.now(),
-          type: 'system',
-        });
-        io.to(currentRoomId).emit('room:user_left', {
-          userId: socket.id,
-          newHostId: newHost.id,
-        });
-      } else {
-        // Room is empty! Purge immediately (Item 4)
-        purgeRoom(currentRoomId, 'Все участники вышли. Данные комнаты удалены.');
-      }
-    } else {
-      if (user) {
-        io.to(currentRoomId).emit('room:user_left', { userId: socket.id });
-        io.to(currentRoomId).emit('chat:message', {
-          id: uuidv4(),
-          userId: 'system',
-          nickname: 'Система',
-          text: `${user.nickname} покинул комнату`,
-          timestamp: Date.now(),
-          type: 'system',
-        });
-
-        // If video was playing, pause when viewer drops connection/has network issue
-        if (room.playbackState.isPlaying) {
-          const elapsed = (Date.now() - room.playbackState.lastUpdatedServerTime) / 1000;
-          room.playbackState.currentTime += elapsed;
-          room.playbackState.isPlaying = false;
-          room.playbackState.isSystemPausedForBuffering = true;
-          room.playbackState.lastUpdatedServerTime = Date.now();
-
-          io.to(currentRoomId).emit('sync:buffering_wait', {
-            waitingForUsers: [`${user.nickname} (потеря связи)`],
-          });
-          io.to(currentRoomId).emit('sync:pause', {
-            currentTime: room.playbackState.currentTime,
-          });
-          io.to(currentRoomId).emit('chat:message', {
-            id: uuidv4(),
-            userId: 'system',
-            nickname: 'Система',
-            text: `⚠️ Пауза: проблемы со связью у ${user.nickname}. Нажмите "Force Play", чтобы продолжить без него.`,
-            timestamp: Date.now(),
-            type: 'system',
-          });
-        }
-      }
-
-      if (remainingUsers.length === 0) {
-        purgeRoom(currentRoomId, 'Все участники вышли. Данные комнаты удалены.');
-      }
-    }
-
-    // Check if buffer lock can be resolved after user disconnects
-    if (room.playbackState.isSystemPausedForBuffering) {
-      const stillBuffering = Object.values(room.users).some((u) => u.isBuffering);
-      if (!stillBuffering && remainingUsers.length > 0) {
-        room.playbackState.isSystemPausedForBuffering = false;
-        room.playbackState.isPlaying = true;
-        room.playbackState.lastUpdatedServerTime = Date.now();
-
-        io.to(currentRoomId).emit('sync:buffering_resolved');
-        io.to(currentRoomId).emit('sync:play', {
-          currentTime: room.playbackState.currentTime,
-          serverTimestamp: Date.now(),
-        });
-      }
+    leaveCurrentVideoRoom();
+    if (onlineAppUsers.delete(socket.id)) {
+      broadcastAppUsers();
     }
   });
 });
