@@ -39,6 +39,7 @@ import {
   registerLocalChatMedia,
 } from '../utils/mediaCache.ts';
 import { StickerAsset } from './StickerAsset.tsx';
+import { resolveServerUrl } from '../utils/serverConfig.ts';
 
 const MAX_CHAT_MEDIA_BYTES = 10 * 1024 * 1024; // 10 MB limit per file
 
@@ -48,7 +49,7 @@ const CachedChatImage: React.FC<{
   className?: string;
   onOpenLightbox: (resolvedUrl: string) => void;
 }> = ({ src, alt, className, onOpenLightbox }) => {
-  const [resolvedSrc, setResolvedSrc] = useState<string>(() => getCachedChatMediaUrl(src) || src);
+  const [resolvedSrc, setResolvedSrc] = useState<string>(() => getCachedChatMediaUrl(src) || resolveServerUrl(src));
 
   useEffect(() => {
     const cached = getCachedChatMediaUrl(src);
@@ -56,7 +57,7 @@ const CachedChatImage: React.FC<{
       setResolvedSrc(cached);
       return;
     }
-    setResolvedSrc(src);
+    setResolvedSrc(resolveServerUrl(src));
     let cancelled = false;
     fetchAndCacheChatImage(src).then((blobUrl) => {
       if (!cancelled && blobUrl) {
@@ -445,7 +446,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
           formData.append('replyTo', JSON.stringify(replyRef));
         }
 
-        const res = await fetch(`/api/rooms/${roomId}/chat/upload`, {
+        const res = await fetch(resolveServerUrl(`/api/rooms/${roomId}/chat/upload`), {
           method: 'POST',
           headers: {
             'x-socket-id': currentUserId,
@@ -948,7 +949,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                     )}
 
                     {msg.media && (() => {
-                      const localMediaSrc = getCachedChatMediaUrl(msg.media.url) || msg.media.url;
+                      const localMediaSrc = getCachedChatMediaUrl(msg.media.url) || resolveServerUrl(msg.media.url);
                       return (
                       <div>
                         {msg.media.expired && !getCachedChatMediaUrl(msg.media.url) ? (

@@ -37,6 +37,7 @@ import type {
 } from '../types/watchparty.ts';
 import type { P2PDownloadState } from '../hooks/useP2PFileSwarm.ts';
 import { formatTime, parseTime, formatBytes } from '../utils/format.ts';
+import { resolveServerUrl } from '../utils/serverConfig.ts';
 import { DanmakuOverlay, FloatingEmojisOverlay } from './DanmakuOverlay.tsx';
 
 interface VideoPlayerProps {
@@ -272,7 +273,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
   // Video source handling: prioritizes host's local File ObjectURL (0 server traffic), else network stream URL
   const isLocalFile = Boolean(localFileUrl);
-  const videoSourceUrl = localFileUrl || currentTrack?.url;
+  const videoSourceUrl = localFileUrl || (currentTrack?.url ? resolveServerUrl(currentTrack.url) : undefined);
 
   // Track whether playback actually started for the current track (for metadata-only preload while idle)
   useEffect(() => {

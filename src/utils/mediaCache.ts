@@ -1,3 +1,5 @@
+import { resolveServerUrl } from './serverConfig.ts';
+
 const MAX_CACHED_REMOTE_IMAGES = 60;
 
 // In-memory map of local or fetched media URL -> Blob URL (valid for current tab session)
@@ -172,7 +174,7 @@ export function fetchAndCacheChatImage(remoteUrl: string): Promise<string | null
   const inFlight = inFlightImageFetches.get(remoteUrl);
   if (inFlight) return inFlight;
 
-  const promise = fetch(remoteUrl, { cache: 'force-cache' })
+  const promise = fetch(resolveServerUrl(remoteUrl), { cache: 'force-cache' })
     .then(async (res) => {
       if (!res.ok) return null;
       const blob = await res.blob();

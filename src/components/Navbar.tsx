@@ -22,12 +22,16 @@ import {
   Gauge,
   Pencil,
   Bell,
+  Server,
+  ChevronDown,
 } from 'lucide-react';
 import { copyToClipboard } from '../utils/format.ts';
 import { APP_VERSION, CHANGELOG } from '../utils/changelog.ts';
 import { UI_THEMES, type UiThemeId } from '../utils/themes.ts';
 import type { MechanicsTabId } from '../utils/mechanics.ts';
 import type { VoiceMode } from '../types/watchparty.ts';
+import { buildRoomInviteUrl, type ServerConfigSnapshot } from '../utils/serverConfig.ts';
+import { ServerConfigPanel } from './ServerConfigPanel.tsx';
 
 interface NavbarProps {
   roomId: string;
@@ -64,6 +68,8 @@ interface NavbarProps {
   onChangeVideoDrawColor?: (color: string) => void;
   chatSoundEnabled?: boolean;
   onToggleChatSound?: (enabled: boolean) => void;
+  serverConfig?: ServerConfigSnapshot;
+  onServerSwitched?: (newUrl: string) => void;
   onOpenMechanics?: (tab?: MechanicsTabId) => void;
   onOpenSpeedtest?: () => void;
 }
@@ -103,6 +109,8 @@ export const Navbar: React.FC<NavbarProps> = ({
   onChangeVideoDrawColor,
   chatSoundEnabled = true,
   onToggleChatSound,
+  serverConfig,
+  onServerSwitched,
   onOpenMechanics,
   onOpenSpeedtest,
 }) => {
@@ -110,6 +118,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   const [showSettings, setShowSettings] = useState(false);
   const [settingsTab, setSettingsTab] = useState<'general' | 'updates'>('general');
   const [showCloseConfirm, setShowCloseConfirm] = useState(false);
+  const [showServerSection, setShowServerSection] = useState(false);
   const [nickInput, setNickInput] = useState(nickname);
   const [nickSaved, setNickSaved] = useState(false);
   const settingsRef = useRef<HTMLDivElement>(null);
@@ -146,7 +155,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   }, [showSettings]);
 
   const handleCopyLink = async () => {
-    const inviteUrl = `${window.location.origin}?room=${roomId}`;
+    const inviteUrl = buildRoomInviteUrl(roomId);
     const ok = await copyToClipboard(inviteUrl);
     if (ok) {
       setCopied(true);
@@ -518,6 +527,49 @@ export const Navbar: React.FC<NavbarProps> = ({
                   >
                     <span className="w-4 h-4 rounded-full bg-white shadow-sm block" />
                   </button>
+                </div>
+              )}
+
+              {/* Host Server & Beacon Section */}
+              {serverConfig && (
+                <div className="pt-2.5 border-t border-neutral-800 space-y-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowServerSection((prev) => !prev)}
+                    className="w-full px-3 py-2 rounded-xl bg-neutral-950/90 hover:bg-neutral-800 border border-neutral-800 transition cursor-pointer flex items-center justify-between gap-2 text-left"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Server className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-white truncate">
+                          Хост-сервер и маяк
+                        </div>
+                        <div className="text-[10px] font-mono text-neutral-400 truncate">
+                          {serverConfig.activeServerUrl
+                            ? serverConfig.activeServerUrl.replace(/^https?:\/\//, '')
+                            : 'Текущий сайт'}
+                        </div>
+                      </div>
+                    </div>
+                    <ChevronDown
+                      className={`w-4 h-4 text-neutral-400 transition-transform shrink-0 ${
+                        showServerSection ? 'rotate-180' : ''
+                      }`}
+                    />
+                  </button>
+
+                  {showServerSection && (
+                    <div className="p-2.5 rounded-xl bg-neutral-950/80 border border-neutral-800">
+                      <ServerConfigPanel
+                        serverConfig={serverConfig}
+                        compact
+                        onServerSwitched={(url) => {
+                          setShowSettings(false);
+                          onServerSwitched?.(url);
+                        }}
+                      />
+                    </div>
+                  )}
                 </div>
               )}
 

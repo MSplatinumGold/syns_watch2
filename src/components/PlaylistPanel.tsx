@@ -21,6 +21,7 @@ import {
 import type { PlaylistItem, User } from '../types/watchparty.ts';
 import type { P2PDownloadState } from '../hooks/useP2PFileSwarm.ts';
 import { formatBytes } from '../utils/format.ts';
+import { resolveServerUrl } from '../utils/serverConfig.ts';
 
 const CHUNK_SIZE = 6 * 1024 * 1024; // 6 MB chunks: cuts high-ping (300+ ms RTT) HTTP turnaround pauses 3x while staying proxy-friendly
 
@@ -215,7 +216,7 @@ export const PlaylistPanel: React.FC<PlaylistPanelProps> = ({
         const xhr = new XMLHttpRequest();
         activeXhrsRef.current.add(xhr);
 
-        xhr.open('POST', `/api/rooms/${roomId}/upload/chunk`);
+        xhr.open('POST', resolveServerUrl(`/api/rooms/${roomId}/upload/chunk`));
         xhr.timeout = 90000;
         xhr.setRequestHeader('Content-Type', 'application/octet-stream');
         xhr.setRequestHeader('x-host-token', hostToken);
@@ -496,7 +497,7 @@ export const PlaylistPanel: React.FC<PlaylistPanelProps> = ({
     );
 
     try {
-      const statusRes = await fetch(`/api/rooms/${roomId}/upload/status/${upload.fileId}`);
+      const statusRes = await fetch(resolveServerUrl(`/api/rooms/${roomId}/upload/status/${upload.fileId}`));
       if (statusRes.ok) {
         const statusData = await statusRes.json();
         if (statusData.completed) {
@@ -556,7 +557,7 @@ export const PlaylistPanel: React.FC<PlaylistPanelProps> = ({
 
     if (currentFileId) {
       try {
-        await fetch(`/api/rooms/${roomId}/upload/cancel/${currentFileId}`, {
+        await fetch(resolveServerUrl(`/api/rooms/${roomId}/upload/cancel/${currentFileId}`), {
           method: 'POST',
           headers: {
             'x-host-token': hostToken,

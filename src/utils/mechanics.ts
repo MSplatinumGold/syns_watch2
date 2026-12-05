@@ -149,6 +149,13 @@ export const ROOM_MECHANICS: MechanicItem[] = [
     badge: '4 темы',
     role: 'Все',
   },
+  {
+    title: 'Смена хост-сервера и ссылка-маяк',
+    description:
+      'На стартовом экране и в Настройках можно задать другой адрес Render-сервера или указать постоянную ссылку-маяк (текст/JSON) — приложение само обновит адрес хоста при переезде.',
+    badge: 'Маяк / APK',
+    role: 'Все',
+  },
 ];
 
 export const RP_CATEGORIES: { id: RpCategoryId; label: string }[] = [

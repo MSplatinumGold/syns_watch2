@@ -42,6 +42,16 @@ import { applyUiTheme, getSavedUiTheme, type UiThemeId } from './utils/themes.ts
 import type { MechanicsTabId } from './utils/mechanics.ts';
 import { initChatSoundUnlock, playChatNotificationSound } from './utils/chatSound.ts';
 import {
+  getServerConfigSnapshot,
+  subscribeServerConfig,
+  getSocketServerUrl,
+  resolveServerUrl,
+  setManualServerUrl,
+  fetchBeaconServerUrl,
+  normalizeServerUrl,
+  type ServerConfigSnapshot,
+} from './utils/serverConfig.ts';
+import {
   MessageSquare,
   Film,
   Users,
@@ -103,6 +113,9 @@ export default function App() {
   });
   const chatSoundEnabledRef = useRef<boolean>(chatSoundEnabled);
   chatSoundEnabledRef.current = chatSoundEnabled;
+  const [serverConfig, setServerConfig] = useState<ServerConfigSnapshot>(() =>
+    getServerConfigSnapshot()
+  );
   const [mechanicsModal, setMechanicsModal] = useState<{ open: boolean; tab: MechanicsTabId }>({
     open: false,
     tab: 'player',
@@ -406,10 +419,25 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    const unsub = subscribeServerConfig((snap) => setServerConfig(snap));
+
     const params = new URLSearchParams(window.location.search);
     const roomFromUrl = params.get('room');
     if (roomFromUrl) {
       setInitialUrlRoomId(roomFromUrl.trim().toLowerCase());
+    }
+
+    const serverFromUrl = params.get('server');
+    const cleanServerFromUrl = serverFromUrl ? normalizeServerUrl(serverFromUrl) : '';
+    const currentSnap = getServerConfigSnapshot();
+
+    if (
+      cleanServerFromUrl &&
+      (currentSnap.isNativeApp || cleanServerFromUrl !== window.location.origin)
+    ) {
+      setManualServerUrl(cleanServerFromUrl);
+    } else if (currentSnap.beaconUrl && currentSnap.mode === 'auto') {
+      void fetchBeaconServerUrl(currentSnap.beaconUrl);
     }
 
     // Check saved session
@@ -417,6 +445,8 @@ export default function App() {
     if (savedToken) {
       setHostToken(savedToken);
     }
+
+    return unsub;
   }, []);
 
   const hasNickname = Boolean(nickname);
@@ -425,12 +455,16 @@ export default function App() {
   useEffect(() => {
     if (!roomId || !hasNickname) return;
 
-    // Connect to server (using current host)
-    const socket: Socket<ServerToClientEvents, ClientToServerEvents> = io({
+    // Connect to configured remote Render host or current origin
+    const targetSocketUrl = getSocketServerUrl();
+    const socketOpts = {
       transports: ['websocket', 'polling'],
       reconnectionAttempts: 10,
       reconnectionDelay: 1000,
-    });
+    };
+    const socket: Socket<ServerToClientEvents, ClientToServerEvents> = targetSocketUrl
+      ? io(targetSocketUrl, socketOpts)
+      : io(socketOpts);
 
     socketRef.current = socket;
 
@@ -921,12 +955,12 @@ export default function App() {
       socket.disconnect();
       socketRef.current = null;
     };
-  }, [roomId, hasNickname, hostToken, showAppNotice, clearOverlayTimers]);
+  }, [roomId, hasNickname, hostToken, serverConfig.activeServerUrl, showAppNotice, clearOverlayTimers]);
 
   // Create room flow via HTTP API
   const handleCreateRoom = async (nick: string) => {
     try {
-      const res = await fetch('/api/rooms/create', {
+      const res = await fetch(resolveServerUrl('/api/rooms/create'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ nickname: nick }),
@@ -1510,6 +1544,7 @@ export default function App() {
         {NoticeBanner}
         <JoinModal
           initialRoomId={initialUrlRoomId}
+          serverConfig={serverConfig}
           uiTheme={uiTheme}
           onChangeUiTheme={setUiTheme}
           onCreateRoom={handleCreateRoom}
@@ -1695,6 +1730,16 @@ export default function App() {
         onToggleChatSound={(enabled) => {
           setChatSoundEnabled(enabled);
           if (enabled) playChatNotificationSound(true);
+        }}
+        serverConfig={serverConfig}
+        onServerSwitched={(newUrl) => {
+          handleLeaveRoom();
+          showAppNotice(
+            newUrl
+              ? `Сервер переключён на ${newUrl.replace(/^https?:\/\//, '')}. Создайте или войдите в комнату заново.`
+              : 'Сервер сброшен на текущий домен сайта.',
+            'info'
+          );
         }}
         onChangeNickname={handleChangeNickname}
         onLeaveRoom={handleLeaveRoom}

@@ -1,9 +1,16 @@
 import React, { useState, useEffect } from 'react';
-import { Play } from 'lucide-react';
+import { Play, Server, ChevronDown, ChevronUp } from 'lucide-react';
 import { UI_THEMES, type UiThemeId } from '../utils/themes.ts';
+import {
+  type ServerConfigSnapshot,
+  parseInviteInput,
+  setManualServerUrl,
+} from '../utils/serverConfig.ts';
+import { ServerConfigPanel } from './ServerConfigPanel.tsx';
 
 interface JoinModalProps {
   initialRoomId?: string;
+  serverConfig: ServerConfigSnapshot;
   uiTheme: UiThemeId;
   onChangeUiTheme: (theme: UiThemeId) => void;
   onCreateRoom: (nickname: string) => void;
@@ -12,6 +19,7 @@ interface JoinModalProps {
 
 export const JoinModal: React.FC<JoinModalProps> = ({
   initialRoomId,
+  serverConfig,
   uiTheme,
   onChangeUiTheme,
   onCreateRoom,
@@ -23,6 +31,9 @@ export const JoinModal: React.FC<JoinModalProps> = ({
   const [nickname, setNickname] = useState('');
   const [roomId, setRoomId] = useState(initialRoomId || '');
   const [error, setError] = useState('');
+  const [showServerPanel, setShowServerPanel] = useState(
+    () => serverConfig.isNativeApp && !serverConfig.activeServerUrl
+  );
 
   useEffect(() => {
     if (initialRoomId) {
@@ -41,15 +52,24 @@ export const JoinModal: React.FC<JoinModalProps> = ({
       return;
     }
 
+    if (serverConfig.isNativeApp && !serverConfig.activeServerUrl) {
+      setError('Сначала укажите адрес Render-сервера или ссылку-маяк ниже');
+      setShowServerPanel(true);
+      return;
+    }
+
     if (activeTab === 'create') {
       onCreateRoom(cleanNick);
     } else {
-      const cleanRoom = roomId.trim().toLowerCase();
-      if (!cleanRoom) {
-        setError('Введите ID комнаты');
+      const parsed = parseInviteInput(roomId);
+      if (parsed.serverUrl) {
+        setManualServerUrl(parsed.serverUrl);
+      }
+      if (!parsed.roomId) {
+        setError('Введите ID комнаты или вставьте ссылку-приглашение');
         return;
       }
-      onJoinRoom(cleanRoom, cleanNick);
+      onJoinRoom(parsed.roomId, cleanNick);
     }
   };
 
@@ -97,14 +117,23 @@ export const JoinModal: React.FC<JoinModalProps> = ({
           {activeTab === 'join' && (
             <div>
               <label className="block text-xs font-medium text-neutral-400 mb-1.5">
-                Код комнаты (Room ID)
+                Код комнаты или ссылка-приглашение
               </label>
               <input
                 type="text"
-                placeholder="например: 7x9k2a"
+                placeholder="например: 7x9k2a или ссылка"
                 value={roomId}
-                onChange={(e) => setRoomId(e.target.value)}
-                className="w-full bg-neutral-950 border border-neutral-700 focus:border-rose-500 rounded-xl px-3.5 py-2.5 text-sm text-white placeholder-neutral-500 font-mono outline-none transition"
+                onChange={(e) => {
+                  const val = e.target.value;
+                  const parsed = parseInviteInput(val);
+                  if (parsed.serverUrl) {
+                    setManualServerUrl(parsed.serverUrl);
+                    setRoomId(parsed.roomId);
+                  } else {
+                    setRoomId(val);
+                  }
+                }}
+                className="w-full min-h-[44px] bg-neutral-950 border border-neutral-700 focus:border-rose-500 rounded-xl px-3.5 py-2.5 text-sm text-white placeholder-neutral-500 font-mono outline-none transition"
               />
             </div>
           )}
@@ -131,7 +160,7 @@ export const JoinModal: React.FC<JoinModalProps> = ({
 
           <button
             type="submit"
-            className="w-full py-3 bg-gradient-to-r from-rose-600 to-amber-500 hover:from-rose-500 hover:to-amber-400 text-white font-semibold text-sm rounded-xl shadow-lg shadow-rose-600/30 transition transform active:scale-[0.98] cursor-pointer flex items-center justify-center gap-2"
+            className="w-full min-h-[44px] py-3 bg-gradient-to-r from-rose-600 to-amber-500 hover:from-rose-500 hover:to-amber-400 text-white font-semibold text-sm rounded-xl shadow-lg shadow-rose-600/30 transition transform active:scale-[0.98] cursor-pointer flex items-center justify-center gap-2"
           >
             <Play className="w-4 h-4 fill-white" />
             <span>
@@ -139,6 +168,42 @@ export const JoinModal: React.FC<JoinModalProps> = ({
             </span>
           </button>
         </form>
+
+        {/* Server & Beacon Configuration Drawer */}
+        <div className="relative mt-4 pt-3 border-t border-neutral-800/80">
+          <button
+            type="button"
+            onClick={() => setShowServerPanel((prev) => !prev)}
+            className="w-full min-h-[44px] px-3 py-2 rounded-xl bg-neutral-950/75 hover:bg-neutral-800/80 border border-neutral-800 flex items-center justify-between gap-2 text-left transition cursor-pointer"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <Server className="w-4 h-4 text-rose-400 shrink-0" />
+              <div className="min-w-0">
+                <div className="text-xs font-medium text-neutral-200 leading-tight">
+                  Сервер подключения
+                </div>
+                <div className="text-[11px] font-mono text-neutral-400 truncate mt-0.5">
+                  {serverConfig.activeServerUrl
+                    ? serverConfig.activeServerUrl.replace(/^https?:\/\//, '')
+                    : serverConfig.isNativeApp
+                    ? 'Не настроен (нажмите для выбора)'
+                    : 'Текущий сайт'}
+                </div>
+              </div>
+            </div>
+            {showServerPanel ? (
+              <ChevronUp className="w-4 h-4 text-neutral-400 shrink-0" />
+            ) : (
+              <ChevronDown className="w-4 h-4 text-neutral-400 shrink-0" />
+            )}
+          </button>
+
+          {showServerPanel && (
+            <div className="mt-3 p-3 rounded-2xl bg-neutral-950/70 border border-neutral-800">
+              <ServerConfigPanel serverConfig={serverConfig} />
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Compact Theme Switcher below the card */}

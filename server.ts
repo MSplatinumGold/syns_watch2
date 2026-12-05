@@ -488,6 +488,25 @@ const io = new SocketIOServer<ClientToServerEvents, ServerToClientEvents>(server
   perMessageDeflate: false, // Save 0.1 vCPU from compressing small JSON sync packets
 });
 
+// Enable CORS for Android APK (Capacitor WebView) and external mirror origins
+app.use((req, res, next) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS, HEAD');
+  res.setHeader(
+    'Access-Control-Allow-Headers',
+    'Content-Type, Authorization, Range, X-Requested-With, x-host-token, x-socket-id, x-file-id, x-file-name, x-file-size, x-chunk-offset, x-chunk-index, x-total-chunks'
+  );
+  res.setHeader(
+    'Access-Control-Expose-Headers',
+    'Content-Range, Accept-Ranges, Content-Length, Content-Type, x-server-disk-ms'
+  );
+  if (req.method === 'OPTIONS') {
+    res.status(204).end();
+    return;
+  }
+  next();
+});
+
 app.use(express.json());
 
 // Track rooms per creator IP (FIFO limit: max 10 rooms per IP)
@@ -1465,6 +1484,11 @@ app.get('/api/rooms/:roomId/stream/:fileId', async (req, res) => {
 const SPEEDTEST_CHUNK = Buffer.allocUnsafe(256 * 1024).fill(0x55);
 const SPEEDTEST_MAX_DOWNLOAD = 8 * 1024 * 1024;
 const SPEEDTEST_MAX_UPLOAD = 16 * 1024 * 1024;
+
+app.get('/api/health', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+  res.json({ ok: true, serverTime: Date.now() });
+});
 
 app.get('/api/speedtest/ping', (_req, res) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');

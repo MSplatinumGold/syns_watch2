@@ -7,6 +7,7 @@ import type {
   ClientToServerEvents,
   ServerToClientEvents,
 } from '../types/watchparty.ts';
+import { resolveServerUrl } from '../utils/serverConfig.ts';
 
 export type PeerConnectionStatus = 'connecting' | 'connected' | 'failed';
 
@@ -199,7 +200,7 @@ export function useVoiceChat({
   useEffect(() => {
     if (!roomId) return;
     let cancelled = false;
-    fetch('/api/voice/ice-servers')
+    fetch(resolveServerUrl('/api/voice/ice-servers'))
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (!cancelled && data && Array.isArray(data.iceServers) && data.iceServers.length > 0) {

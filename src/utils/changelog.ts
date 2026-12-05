@@ -1,4 +1,4 @@
-export const APP_VERSION = '1.0.10 Release';
+export const APP_VERSION = '1.1.0 Release';
 
 export type ChangelogTag = 'Release' | 'Beta' | 'Alpha';
 
@@ -11,6 +11,18 @@ export interface ChangelogEntry {
 }
 
 export const CHANGELOG: ChangelogEntry[] = [
+  {
+    version: '1.1.0 Release',
+    date: '04.12.2026',
+    title: 'Динамический хост-сервер, ссылка-маяк и готовность к Android APK',
+    tag: 'Release',
+    changes: [
+      'В настройках и на стартовом экране появился выбор актуального Render-сервера (с проверкой задержки и историей недавних серверов).',
+      'Добавлена постоянная «ссылка-маяк» (текст или JSON): при переезде сервера приложение само подхватывает новый URL при запуске.',
+      'Ссылки-приглашения теперь передают актуальный сервер (?room=...&server=...) и автоматически подставляются даже при вставке в поле кода комнаты.',
+      'Сервер открыт для внешних подключений (CORS + Range для видео) и проект подготовлен для локальной сборки Android APK через Capacitor.',
+    ],
+  },
   {
     version: '1.0.10 Release',
     date: '04.12.2026',

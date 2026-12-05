@@ -14,6 +14,7 @@ import {
   HardDrive,
   Cpu,
 } from 'lucide-react';
+import { resolveServerUrl } from '../utils/serverConfig.ts';
 
 interface SpeedtestModalProps {
   isOpen: boolean;
@@ -190,7 +191,7 @@ export const SpeedtestModal: React.FC<SpeedtestModalProps> = ({ isOpen, onClose 
       for (let i = 0; i < 5; i++) {
         if (cancelledRef.current) return;
         const t0 = performance.now();
-        const res = await fetch(`/api/speedtest/ping?i=${i}&t=${Date.now()}`, {
+        const res = await fetch(resolveServerUrl(`/api/speedtest/ping?i=${i}&t=${Date.now()}`), {
           cache: 'no-store',
           signal: ac.signal,
         });
@@ -225,7 +226,7 @@ export const SpeedtestModal: React.FC<SpeedtestModalProps> = ({ isOpen, onClose 
 
       const dlTargetBytes = 6 * 1024 * 1024;
       const dlStartAt = performance.now();
-      const dlRes = await fetch(`/api/speedtest/download?size=${dlTargetBytes}&t=${Date.now()}`, {
+      const dlRes = await fetch(resolveServerUrl(`/api/speedtest/download?size=${dlTargetBytes}&t=${Date.now()}`), {
         cache: 'no-store',
         signal: ac.signal,
       });
@@ -276,7 +277,7 @@ export const SpeedtestModal: React.FC<SpeedtestModalProps> = ({ isOpen, onClose 
       setLiveMbps(0);
 
       const ramUl = await measureXhrUpload(
-        `/api/speedtest/upload?t=${Date.now()}`,
+        resolveServerUrl(`/api/speedtest/upload?t=${Date.now()}`),
         4 * 1024 * 1024,
         (mbps, pct) => {
           setLiveMbps(mbps);
@@ -291,7 +292,7 @@ export const SpeedtestModal: React.FC<SpeedtestModalProps> = ({ isOpen, onClose 
       setProgress(15);
       setLiveMbps(null);
 
-      const hostRes = await fetch(`/api/speedtest/host-check?t=${Date.now()}`, {
+      const hostRes = await fetch(resolveServerUrl(`/api/speedtest/host-check?t=${Date.now()}`), {
         cache: 'no-store',
         signal: ac.signal,
       });
@@ -307,7 +308,7 @@ export const SpeedtestModal: React.FC<SpeedtestModalProps> = ({ isOpen, onClose 
       setProgress(45);
 
       const diskUl = await measureXhrUpload(
-        `/api/speedtest/upload-disk?t=${Date.now()}`,
+        resolveServerUrl(`/api/speedtest/upload-disk?t=${Date.now()}`),
         2 * 1024 * 1024,
         (mbps, pct) => {
           setLiveMbps(mbps);
