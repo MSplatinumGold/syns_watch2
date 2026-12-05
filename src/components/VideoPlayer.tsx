@@ -1722,9 +1722,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
       {/* Top Header Overlay with Title, Ready Check & Danmaku Toggle */}
       <div
-        className={`absolute top-0 left-0 right-0 p-2 sm:p-4 bg-gradient-to-b from-black/80 via-black/30 to-transparent flex items-center justify-between z-20 transition-opacity duration-300 ${
-          showControls || readyCheck ? 'opacity-100' : 'opacity-0 pointer-events-none'
-        }`}
+        className={`absolute top-0 left-0 right-0 bg-gradient-to-b from-black/80 via-black/30 to-transparent flex items-center justify-between z-20 transition-opacity duration-300 ${
+          isFullscreen
+            ? 'pt-[calc(0.5rem+var(--safe-top))] pb-2 pl-[max(0.5rem,var(--safe-left))] pr-[max(0.5rem,var(--safe-right))] sm:pt-[calc(1rem+var(--safe-top))] sm:pb-4 sm:pl-[max(1rem,var(--safe-left))] sm:pr-[max(1rem,var(--safe-right))]'
+            : 'p-2 sm:p-4'
+        } ${showControls || readyCheck ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}
       >
         <div className="flex items-center gap-2 overflow-hidden mr-4">
           <div className="w-2 h-2 rounded-full bg-rose-500 animate-pulse shrink-0" />

@@ -51,9 +51,12 @@ function precompressDistPlugin(): Plugin {
   };
 }
 
-export default defineConfig(() => {
+export default defineConfig(({ mode }) => {
+  const isApkBuild = mode === 'apk';
   return {
-    plugins: [react(), tailwindcss(), precompressDistPlugin()],
+    plugins: isApkBuild
+      ? [react(), tailwindcss()]
+      : [react(), tailwindcss(), precompressDistPlugin()],
     resolve: {
       alias: {
         '@': path.resolve(import.meta.dirname, '.'),

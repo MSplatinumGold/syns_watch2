@@ -434,11 +434,11 @@ export const SpeedtestModal: React.FC<SpeedtestModalProps> = ({ isOpen, onClose 
         cancelActiveTest();
         onClose();
       }}
-      className="fixed inset-0 z-[70] bg-black/75 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4"
+      className="fixed inset-0 z-[70] bg-black/75 backdrop-blur-sm flex items-center justify-center pt-[calc(0.75rem+var(--safe-top))] pb-[calc(0.75rem+var(--safe-bottom))] pl-[calc(0.75rem+var(--safe-left))] pr-[calc(0.75rem+var(--safe-right))] sm:pt-[calc(1rem+var(--safe-top))] sm:pb-[calc(1rem+var(--safe-bottom))] sm:pl-[calc(1rem+var(--safe-left))] sm:pr-[calc(1rem+var(--safe-right))]"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-md bg-neutral-900 border border-neutral-700/80 rounded-2xl shadow-2xl overflow-hidden flex flex-col"
+        className="w-full max-w-md max-h-[calc(100dvh-1.5rem-var(--safe-top)-var(--safe-bottom))] bg-neutral-900 border border-neutral-700/80 rounded-2xl shadow-2xl overflow-y-auto flex flex-col"
       >
         {/* Header */}
         <div className="px-4 py-3 bg-neutral-950/90 border-b border-neutral-800 flex items-center justify-between gap-2">

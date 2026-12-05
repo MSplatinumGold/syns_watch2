@@ -49,6 +49,7 @@ import {
   setManualServerUrl,
   fetchBeaconServerUrl,
   normalizeServerUrl,
+  isNativeCapacitorApp,
   type ServerConfigSnapshot,
 } from './utils/serverConfig.ts';
 import {
@@ -242,6 +243,9 @@ export default function App() {
   }, [chatSoundEnabled]);
 
   useEffect(() => {
+    if (isNativeCapacitorApp()) {
+      document.documentElement.setAttribute('data-native-app', 'true');
+    }
     return initChatSoundUnlock();
   }, []);
 
@@ -1509,7 +1513,7 @@ export default function App() {
   }, []);
 
   const NoticeBanner = appNotice ? (
-    <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[100] max-w-md w-[calc(100%-2rem)]">
+    <div className="fixed top-[calc(1rem+var(--safe-top))] left-1/2 -translate-x-1/2 z-[100] max-w-md w-[calc(100%-2rem)]">
       <div
         className={`px-3.5 py-2.5 rounded-xl border shadow-2xl backdrop-blur-md flex items-center justify-between gap-2.5 text-xs sm:text-sm font-medium ${
           appNotice.type === 'error'
@@ -1754,7 +1758,7 @@ export default function App() {
         className={
           isPortraitMode
             ? 'flex-1 flex flex-col min-h-0 overflow-hidden'
-            : 'flex-1 flex flex-row overflow-hidden p-2 md:p-3 gap-3 w-full min-h-0'
+            : 'flex-1 flex flex-row overflow-hidden py-2 md:py-3 pl-[max(0.5rem,var(--safe-left))] pr-[max(0.5rem,var(--safe-right))] md:pl-[max(0.75rem,var(--safe-left))] md:pr-[max(0.75rem,var(--safe-right))] gap-3 w-full min-h-0'
         }
       >
         {/* Video Player Stage (always first child so VideoPlayer never unmounts) */}

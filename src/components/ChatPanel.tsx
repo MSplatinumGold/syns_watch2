@@ -591,12 +591,12 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
       {lightboxImageUrl && (
         <div
           onClick={() => setLightboxImageUrl(null)}
-          className="fixed inset-0 z-50 bg-black/90 backdrop-blur-sm flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-black/90 backdrop-blur-sm flex items-center justify-center pt-[calc(1rem+var(--safe-top))] pb-[calc(1rem+var(--safe-bottom))] pl-[calc(1rem+var(--safe-left))] pr-[calc(1rem+var(--safe-right))]"
         >
           <button
             type="button"
             onClick={() => setLightboxImageUrl(null)}
-            className="absolute top-4 right-4 p-2 rounded-full bg-neutral-900/90 border border-neutral-700 text-white hover:bg-neutral-800 cursor-pointer"
+            className="absolute top-[calc(1rem+var(--safe-top))] right-[calc(1rem+var(--safe-right))] p-2 rounded-full bg-neutral-900/90 border border-neutral-700 text-white hover:bg-neutral-800 cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>

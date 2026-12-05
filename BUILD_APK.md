@@ -1,6 +1,6 @@
 # Сборка Android APK (для локального агента или Android Studio)
 
-Репозиторий уже подготовлен к упаковке в `.apk` на базе **Capacitor** и не требует использования GitHub.
+Репозиторий подготовлен к упаковке в `.apk` на базе **Capacitor** и не требует использования GitHub.
 
 ## 1. (Опционально) Сменить сервер по умолчанию или вшить ссылку-маяк
 
@@ -28,26 +28,30 @@ https://new-host.onrender.com
 { "serverUrl": "https://new-host.onrender.com" }
 ```
 
-## 3. Команды сборки APK
+## 3. Команды сборки фронтенда для APK (важно!)
 
-Выполните в корне проекта (требуется Node.js 20+, Java 17 и Android SDK):
+Обычный `npm run build` генерирует `.gz` и `.br` файлы для Express-сервера на Render, от которых падает Android AAPT (`Duplicate resources`).  
+**Для APK используйте специальный режим сборки без сжатых дубликатов:**
 
 ```bash
 # 1. Установить зависимости проекта
 npm install
 
-# 2. Установить Capacitor (достаточно 1 раз в среде сборки, чтобы не утяжелять Render-сервер)
+# 2. Установить Capacitor (локально в среде сборки, чтобы не утяжелять Render-сервер)
 npm install --no-save @capacitor/core @capacitor/cli @capacitor/android
 
-# 3. Собрать фронтенд (dist/)
-npm run build
+# 3. Собрать чистый dist/ для APK (без .gz и .br)
+npm run build:apk
 
-# 4. Добавить Android-проект (только при первом запуске) и синхронизировать файлы
+# 4. Добавить Android-проект (только при первом запуске) и синхронизировать
 npx cap add android
 npx cap sync android
 ```
 
-После `npx cap add android` убедитесь, что в `android/app/src/main/AndroidManifest.xml` есть базовые разрешения:
+## 4. Настройка Android-проекта перед Gradle (если `android/` создаётся с нуля)
+
+1. В `capacitor.config.ts` обязательно сохраняйте `server: { androidScheme: 'https' }` (без этого WebRTC P2P и `crypto.subtle` блокируются в WebView).
+2. В `android/app/src/main/AndroidManifest.xml` убедитесь, что добавлены все три разрешения:
 
 ```xml
 <uses-permission android:name="android.permission.INTERNET" />
@@ -55,12 +59,10 @@ npx cap sync android
 <uses-permission android:name="android.permission.WAKE_LOCK" />
 ```
 
-И соберите готовый `.apk`:
-
-```bash
-cd android
-./gradlew assembleDebug
-```
+3. Совместимость Gradle / AGP / SDK (для локального **Gradle 9.3.1**):
+   - В `android/build.gradle`: используйте совместимую версию `classpath 'com.android.tools.build:gradle:9.1.1'` (AGP 9.4.x требует Gradle 9.6+).
+   - В `android/variables.gradle`: если используется `androidx.core:core:1.19.1`, оставляйте `compileSdkVersion = 37` и `targetSdkVersion = 37` (или понижайте обе стороны до `36` согласованно).
+   - Для сборки без лишнего скачивания wrapper используйте локальный `gradle.bat` (например `gradle assembleDebug`) или `gradle-9.3.1` в `gradle-wrapper.properties`.
 
 Готовый файл появится по пути:  
 `android/app/build/outputs/apk/debug/app-debug.apk`

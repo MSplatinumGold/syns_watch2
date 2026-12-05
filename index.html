@@ -8,12 +8,20 @@
     <meta property="og:title" content="SyncWatch Party — Синхронный просмотр видео" />
     <meta property="og:description" content="Синхронный просмотр видео с друзьями: WebSocket синхронизация таймкодов, умная буферизация, чат, плейлисты и HTTP 206 стриминг." />
     <meta property="og:type" content="website" />
+    <meta name="theme-color" content="#0a0a0a" />
     <meta name="twitter:card" content="summary_large_image" />
     <script>
       try {
         var t = localStorage.getItem('watchparty_ui_theme');
         if (t === 'nordic' || t === 'velvet' || t === 'sakura') {
           document.documentElement.setAttribute('data-theme', t);
+        }
+        var cap = window.Capacitor;
+        if (
+          window.location.protocol === 'capacitor:' ||
+          (cap && typeof cap.isNativePlatform === 'function' && cap.isNativePlatform())
+        ) {
+          document.documentElement.setAttribute('data-native-app', 'true');
         }
       } catch (e) {}
     </script>

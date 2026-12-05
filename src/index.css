@@ -2,9 +2,19 @@
 
 :root {
   --app-bg: #0a0a0a;
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
   --scrollbar-track: rgba(15, 23, 42, 0.6);
   --scrollbar-thumb: rgba(100, 116, 139, 0.4);
   --scrollbar-thumb-hover: rgba(148, 163, 184, 0.7);
+}
+
+:root[data-native-app="true"] {
+  /* Edge-to-edge Android WebViews in Capacitor can report 0px for env(safe-area-inset-top);
+     keep at least 36px clearance so status bar & camera punch-hole never overlap top controls. */
+  --safe-top: max(env(safe-area-inset-top, 0px), 36px);
 }
 
 /* 1. Nordic Midnight: Cold Slate & Glacial Cyan */

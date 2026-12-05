@@ -8,6 +8,7 @@ const config = {
     allowNavigation: ['*'],
   },
   android: {
+    backgroundColor: '#0a0a0a',
     allowMixedContent: true,
     webContentsDebuggingEnabled: false,
   },

@@ -74,8 +74,9 @@ export const JoinModal: React.FC<JoinModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex flex-col items-center justify-center p-4 bg-black/85 backdrop-blur-md">
-      <div className="relative w-full max-w-md bg-neutral-900 border border-neutral-800 rounded-3xl p-6 md:p-7 shadow-2xl overflow-hidden">
+    <div className="fixed inset-0 z-50 overflow-y-auto bg-black/85 backdrop-blur-md pt-[calc(1rem+var(--safe-top))] pb-[calc(1rem+var(--safe-bottom))] pl-[calc(1rem+var(--safe-left))] pr-[calc(1rem+var(--safe-right))] flex flex-col items-center">
+      <div className="my-auto w-full max-w-md flex flex-col items-center">
+        <div className="relative w-full bg-neutral-900 border border-neutral-800 rounded-3xl p-6 md:p-7 shadow-2xl overflow-hidden">
         {/* Glow ambient background */}
         <div className="absolute -top-24 -left-24 w-48 h-48 bg-rose-600/20 rounded-full blur-3xl pointer-events-none" />
         <div className="absolute -bottom-24 -right-24 w-48 h-48 bg-amber-500/20 rounded-full blur-3xl pointer-events-none" />
@@ -207,7 +208,7 @@ export const JoinModal: React.FC<JoinModalProps> = ({
       </div>
 
       {/* Compact Theme Switcher below the card */}
-      <div className="mt-4 flex flex-wrap items-center justify-center gap-1.5 max-w-md">
+      <div className="mt-4 flex flex-wrap items-center justify-center gap-1.5 w-full">
         {UI_THEMES.map((theme) => {
           const isActive = uiTheme === theme.id;
           return (
@@ -236,6 +237,7 @@ export const JoinModal: React.FC<JoinModalProps> = ({
             </button>
           );
         })}
+      </div>
       </div>
     </div>
   );

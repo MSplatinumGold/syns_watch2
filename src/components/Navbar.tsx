@@ -184,7 +184,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   const voicePriorityPart = voicePriorityRatio;
 
   return (
-    <header className="h-12 md:h-14 border-b border-neutral-800 bg-neutral-950/90 backdrop-blur-md px-2.5 md:px-4 flex items-center justify-between gap-2 shrink-0 z-30">
+    <header className="min-h-[calc(3rem+var(--safe-top))] md:min-h-[calc(3.5rem+var(--safe-top))] pt-[var(--safe-top)] pl-[max(0.625rem,var(--safe-left))] pr-[max(0.625rem,var(--safe-right))] md:pl-[max(1rem,var(--safe-left))] md:pr-[max(1rem,var(--safe-right))] border-b border-neutral-800 bg-neutral-950/90 backdrop-blur-md flex items-center justify-between gap-2 shrink-0 z-30">
       {/* Left: Voice / Text Chat Mode Toggle (if voice enabled) or compact brand label */}
       <div className="flex items-center shrink-0">
         {onSwitchVoiceMode ? (
