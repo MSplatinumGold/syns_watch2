@@ -8,8 +8,10 @@ const KEY_BEACON_RESOLVED_URL = 'watchparty_beacon_resolved_url';
 const KEY_BEACON_UPDATED_AT = 'watchparty_beacon_updated_at';
 const KEY_SERVER_HISTORY = 'watchparty_server_history';
 
+export const DEFAULT_HOST_SERVER_URL = 'https://syns-watch2-2y10.onrender.com';
+
 const ENV_DEFAULT_SERVER_URL = normalizeServerUrl(
-  import.meta.env.VITE_DEFAULT_SERVER_URL || ''
+  import.meta.env.VITE_DEFAULT_SERVER_URL || DEFAULT_HOST_SERVER_URL
 );
 const ENV_DEFAULT_BEACON_URL = normalizeHttpUrl(
   import.meta.env.VITE_BEACON_URL || ''

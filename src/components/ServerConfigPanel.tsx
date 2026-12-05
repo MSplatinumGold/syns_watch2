@@ -10,6 +10,8 @@ import {
 } from 'lucide-react';
 import {
   type ServerConfigSnapshot,
+  DEFAULT_HOST_SERVER_URL,
+  getServerConfigSnapshot,
   normalizeServerUrl,
   normalizeHttpUrl,
   setManualServerUrl,
@@ -63,16 +65,18 @@ export const ServerConfigPanel: React.FC<ServerConfigPanelProps> = ({
     e?.preventDefault();
     const raw = serverInput.trim();
     if (!raw) {
-      if (serverConfig.isNativeApp) {
-        setStatus({
-          type: 'error',
-          text: 'В APK-приложении нужно указать URL Render-сервера или ссылку-маяк.',
-        });
-        return;
-      }
+      const prevActive = serverConfig.activeServerUrl;
       clearManualServerOverride();
-      setStatus({ type: 'ok', text: 'Используется текущий домен сайта.' });
-      onServerSwitched?.('');
+      const nextActive = getServerConfigSnapshot().activeServerUrl;
+      setStatus({
+        type: 'ok',
+        text: nextActive
+          ? `Используется сервер по умолчанию: ${nextActive}`
+          : 'Используется текущий домен сайта.',
+      });
+      if (prevActive !== nextActive) {
+        onServerSwitched?.(nextActive);
+      }
       return;
     }
 
@@ -126,11 +130,13 @@ export const ServerConfigPanel: React.FC<ServerConfigPanelProps> = ({
   const handleResetManual = () => {
     const prevActive = serverConfig.activeServerUrl;
     clearManualServerOverride();
+    const nextUrl = getServerConfigSnapshot().activeServerUrl;
     setStatus({
       type: 'info',
-      text: 'Ручной адрес сброшен — используется автоопределение.',
+      text: nextUrl
+        ? `Сброшено на сервер по умолчанию: ${nextUrl}`
+        : 'Ручной адрес сброшен — используется автоопределение.',
     });
-    const nextUrl = serverConfig.beaconResolvedUrl || '';
     if (prevActive !== nextUrl) {
       onServerSwitched?.(nextUrl);
     }
@@ -216,12 +222,12 @@ export const ServerConfigPanel: React.FC<ServerConfigPanelProps> = ({
             {serverConfig.activeServerUrl || 'Текущий адрес сайта'}
           </div>
         </div>
-        {(serverConfig.mode === 'manual' || serverConfig.manualServerUrl) && !serverConfig.isNativeApp && (
+        {(serverConfig.mode === 'manual' || Boolean(serverConfig.manualServerUrl)) && (
           <button
             type="button"
             onClick={handleResetManual}
             className="p-1.5 rounded-lg bg-neutral-800 hover:bg-neutral-700 text-neutral-300 hover:text-white transition cursor-pointer shrink-0"
-            title="Сбросить на автоопределение / текущий сайт"
+            title="Сбросить на сервер по умолчанию / маяк"
           >
             <RotateCcw className="w-3.5 h-3.5" />
           </button>
@@ -239,7 +245,7 @@ export const ServerConfigPanel: React.FC<ServerConfigPanelProps> = ({
             inputMode="url"
             value={serverInput}
             onChange={(e) => setServerInput(e.target.value)}
-            placeholder="https://my-watchparty.onrender.com"
+            placeholder={DEFAULT_HOST_SERVER_URL}
             className={`w-full min-w-0 bg-neutral-950 border border-neutral-700 focus:border-rose-500 text-white font-mono rounded-xl outline-none transition ${inputHeight}`}
           />
           <button
