@@ -18,6 +18,7 @@ import {
   KeyRound,
   Plus,
   Loader2,
+  Server,
 } from 'lucide-react';
 import type { AppUserPresence, NetworkConnectionMode } from '../types/watchparty.ts';
 import type {
@@ -33,13 +34,15 @@ interface GlobalP2PShareRoomProps {
   selfLanGroupHash: string;
   networkMode: NetworkConnectionMode;
   isConnected: boolean;
+  p2pEnabled: boolean;
+  onToggleP2P: (enabled: boolean) => void;
   p2pRoomSession: { roomKey: string; code: string | null; isLan: boolean } | null;
   onCreateCodeRoom: () => void;
   onJoinCodeRoom: (code: string) => void;
   onLeaveP2PRoom: () => void;
   outgoingTransfers: OutgoingP2PTransfer[];
   incomingTransfers: IncomingP2PTransfer[];
-  onSendFiles: (files: File[], recipients: AppUserPresence[]) => void;
+  onSendFiles: (files: File[], recipients: AppUserPresence[], useP2P: boolean) => void;
   onAcceptIncoming: (transferId: string) => void;
   onDeclineIncoming: (transferId: string) => void;
   onCancelOutgoing: (key: string) => void;
@@ -60,6 +63,8 @@ export const GlobalP2PShareRoom: React.FC<GlobalP2PShareRoomProps> = ({
   selfLanGroupHash,
   networkMode,
   isConnected,
+  p2pEnabled,
+  onToggleP2P,
   p2pRoomSession,
   onCreateCodeRoom,
   onJoinCodeRoom,
@@ -115,7 +120,7 @@ export const GlobalP2PShareRoom: React.FC<GlobalP2PShareRoomProps> = ({
 
   const handleSend = () => {
     if (!isConnected || queuedFiles.length === 0 || activeSelectedRecipients.length === 0) return;
-    onSendFiles(queuedFiles, activeSelectedRecipients);
+    onSendFiles(queuedFiles, activeSelectedRecipients, p2pEnabled);
     setQueuedFiles([]);
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
@@ -242,8 +247,12 @@ export const GlobalP2PShareRoom: React.FC<GlobalP2PShareRoomProps> = ({
             <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
                 <h2 className="text-sm font-semibold text-white flex items-center gap-2">
-                  <Share2 className="w-4 h-4 text-rose-400" />
-                  <span>Прямая отправка по P2P</span>
+                  {p2pEnabled ? (
+                    <Share2 className="w-4 h-4 text-emerald-400" />
+                  ) : (
+                    <Server className="w-4 h-4 text-rose-400" />
+                  )}
+                  <span>{p2pEnabled ? 'Прямая отправка по P2P' : 'Обмен медиа через сервер'}</span>
                 </h2>
                 {p2pRoomSession.code ? (
                   <div className="inline-flex items-center gap-1 bg-neutral-950 border border-neutral-700 rounded-full pl-2.5 pr-1 py-0.5 text-xs font-mono">
@@ -266,7 +275,9 @@ export const GlobalP2PShareRoom: React.FC<GlobalP2PShareRoomProps> = ({
                 )}
               </div>
               <p className="text-xs text-neutral-400 mt-0.5">
-                Выберите получателей и любые файлы — передача идёт напрямую без загрузки на сервер.
+                {p2pEnabled
+                  ? 'Передача идёт напрямую между устройствами без сервера (0 МБ трафика хоста).'
+                  : 'Надёжная отправка через сервер (до 50 МБ на файл) — работает даже при жёстком NAT/VPN.'}
               </p>
             </div>
 
@@ -282,6 +293,41 @@ export const GlobalP2PShareRoom: React.FC<GlobalP2PShareRoomProps> = ({
               </button>
             )}
           </div>
+
+          {/* Explicit P2P Opt-In Checkbox */}
+          <label
+            className={`flex items-start gap-2.5 p-2.5 rounded-xl border cursor-pointer transition select-none ${
+              p2pEnabled
+                ? 'bg-emerald-500/10 border-emerald-500/40'
+                : 'bg-neutral-950/75 border-neutral-800 hover:border-neutral-700'
+            }`}
+          >
+            <input
+              type="checkbox"
+              checked={p2pEnabled}
+              onChange={(e) => onToggleP2P(e.target.checked)}
+              className="mt-0.5 w-4 h-4 rounded accent-emerald-500 cursor-pointer shrink-0"
+            />
+            <div className="min-w-0 flex-1">
+              <div className="text-xs font-semibold text-white flex items-center gap-1.5 flex-wrap">
+                <span>P2P напрямую (WebRTC)</span>
+                <span
+                  className={`text-[10px] px-1.5 py-0.2 rounded border font-medium ${
+                    p2pEnabled
+                      ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                      : 'bg-neutral-800 border-neutral-700 text-neutral-400'
+                  }`}
+                >
+                  {p2pEnabled ? 'Включено' : 'Отключено · через сервер'}
+                </span>
+              </div>
+              <p className="text-[11px] text-neutral-400 leading-snug mt-0.5">
+                {p2pEnabled
+                  ? 'Без лимита размера, но может не соединяться за мобильным NAT или VPN.'
+                  : 'Отметьте галочкой, если нужно передать файл напрямую без ограничений (0 МБ на сервере).'}
+              </p>
+            </div>
+          </label>
 
           {/* Step 1: Select Recipients */}
           <div className="space-y-2">
@@ -487,8 +533,17 @@ export const GlobalP2PShareRoom: React.FC<GlobalP2PShareRoomProps> = ({
                         <div className="flex items-start gap-2 min-w-0">
                           {renderFileTypeIcon(item.mimeType)}
                           <div className="min-w-0">
-                            <div className="text-xs font-semibold text-white truncate">
-                              {item.fileName}
+                            <div className="text-xs font-semibold text-white truncate flex items-center gap-1.5">
+                              <span className="truncate">{item.fileName}</span>
+                              <span
+                                className={`text-[9px] px-1.5 py-0.2 rounded border shrink-0 ${
+                                  item.viaServer
+                                    ? 'bg-sky-500/15 border-sky-500/35 text-sky-300'
+                                    : 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                                }`}
+                              >
+                                {item.viaServer ? 'Сервер' : 'P2P'}
+                              </span>
                             </div>
                             <div className="text-[11px] text-neutral-400 font-mono tabular-nums">
                               От {item.fromNickname} · {formatBytes(item.size)}
@@ -624,8 +679,17 @@ export const GlobalP2PShareRoom: React.FC<GlobalP2PShareRoomProps> = ({
                     >
                       <div className="flex items-center justify-between gap-2">
                         <div className="min-w-0">
-                          <div className="text-xs font-semibold text-white truncate">
-                            {item.fileName}
+                          <div className="text-xs font-semibold text-white truncate flex items-center gap-1.5">
+                            <span className="truncate">{item.fileName}</span>
+                            <span
+                              className={`text-[9px] px-1.5 py-0.2 rounded border shrink-0 ${
+                                item.viaServer
+                                  ? 'bg-sky-500/15 border-sky-500/35 text-sky-300'
+                                  : 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                              }`}
+                            >
+                              {item.viaServer ? 'Сервер' : 'P2P'}
+                            </span>
                           </div>
                           <div className="text-[11px] text-neutral-400 truncate font-mono tabular-nums">
                             Кому: {item.targetNickname} · {formatBytes(item.size)}

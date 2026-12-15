@@ -57,6 +57,8 @@ interface VideoPlayerProps {
   clockOffsetMs?: number;
   localFileUrl?: string;
   localFileMismatch?: string;
+  p2pEnabled?: boolean;
+  onToggleP2P?: (enabled: boolean) => void;
   p2pDownload?: P2PDownloadState;
   p2pSeedersCount?: number;
   readyCheck?: ReadyCheckState | null;
@@ -107,6 +109,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   clockOffsetMs = 0,
   localFileUrl,
   localFileMismatch,
+  p2pEnabled = false,
+  onToggleP2P,
   p2pDownload,
   p2pSeedersCount = 0,
   readyCheck = null,
@@ -243,12 +247,16 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           // Stage is wider than 16:9 -> player fills 100% of available height
           const h = Math.floor(rect.height);
           const w = Math.floor(h * targetRatio);
-          setStageDimensions({ width: w, height: h });
+          setStageDimensions((prev) =>
+            prev && prev.width === w && prev.height === h ? prev : { width: w, height: h }
+          );
         } else {
           // Stage is narrower than 16:9 -> player fills 100% of available width
           const w = Math.floor(rect.width);
           const h = Math.floor(w / targetRatio);
-          setStageDimensions({ width: w, height: h });
+          setStageDimensions((prev) =>
+            prev && prev.width === w && prev.height === h ? prev : { width: w, height: h }
+          );
         }
       }
     };
@@ -1368,7 +1376,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             </div>
           ) : (
             <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
-              {onStartP2PDownload && (
+              {p2pEnabled && onStartP2PDownload ? (
                 <button
                   type="button"
                   onClick={onStartP2PDownload}
@@ -1379,7 +1387,17 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                     Получить по P2P {p2pSeedersCount > 0 ? `(${p2pSeedersCount} пир.)` : ''}
                   </span>
                 </button>
-              )}
+              ) : onToggleP2P ? (
+                <label className="px-3.5 py-2 bg-neutral-900 hover:bg-neutral-800 border border-emerald-500/40 text-emerald-200 rounded-xl text-xs font-semibold flex items-center gap-2 transition cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={p2pEnabled}
+                    onChange={(e) => onToggleP2P(e.target.checked)}
+                    className="w-3.5 h-3.5 rounded accent-emerald-500 cursor-pointer"
+                  />
+                  <span>Включить P2P для скачивания</span>
+                </label>
+              ) : null}
               {onPickLocalFileForCurrentTrack && (
                 <button
                   type="button"
@@ -1444,7 +1462,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                 <span>Выбрать этот файл</span>
               </button>
             )}
-            {p2pSeedersCount > 0 && !p2pDownload && onStartP2PDownload && (
+            {p2pEnabled && p2pSeedersCount > 0 && !p2pDownload && onStartP2PDownload && (
               <button
                 type="button"
                 onClick={onStartP2PDownload}

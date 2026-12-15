@@ -489,7 +489,7 @@ export async function testServerConnection(
   const startedAt = performance.now();
 
   try {
-    const target = base ? `${base}/api/speedtest/ping?t=${Date.now()}` : `/api/speedtest/ping?t=${Date.now()}`;
+    const target = base ? `${base}/api/health?t=${Date.now()}` : `/api/health?t=${Date.now()}`;
     const res = await fetch(target, { cache: 'no-store', signal: ac.signal });
     if (!res.ok) {
       return { ok: false, normalizedUrl: base, error: `Сервер вернул HTTP ${res.status}` };

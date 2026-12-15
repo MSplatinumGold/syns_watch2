@@ -19,7 +19,7 @@ import {
   Sun,
   BookOpen,
   ChevronRight,
-  Gauge,
+  Activity,
   Pencil,
   Bell,
   Server,
@@ -79,7 +79,7 @@ interface NavbarProps {
   serverConfig?: ServerConfigSnapshot;
   onServerSwitched?: (newUrl: string) => void;
   onOpenMechanics?: (tab?: MechanicsTabId) => void;
-  onOpenSpeedtest?: () => void;
+  onOpenServerTraffic?: () => void;
 }
 
 export const Navbar: React.FC<NavbarProps> = ({
@@ -125,13 +125,15 @@ export const Navbar: React.FC<NavbarProps> = ({
   serverConfig,
   onServerSwitched,
   onOpenMechanics,
-  onOpenSpeedtest,
+  onOpenServerTraffic,
 }) => {
   const [copied, setCopied] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [settingsTab, setSettingsTab] = useState<'general' | 'updates'>('general');
   const [showCloseConfirm, setShowCloseConfirm] = useState(false);
   const [showServerSection, setShowServerSection] = useState(false);
+  const [showThemeSection, setShowThemeSection] = useState(false);
+  const [showBrushColorSection, setShowBrushColorSection] = useState(false);
   const [nickInput, setNickInput] = useState(nickname);
   const [nickSaved, setNickSaved] = useState(false);
   const settingsRef = useRef<HTMLDivElement>(null);
@@ -417,18 +419,6 @@ export const Navbar: React.FC<NavbarProps> = ({
             </span>
           </div>
 
-        {onOpenSpeedtest && (
-          <button
-            type="button"
-            onClick={onOpenSpeedtest}
-            className="px-2 md:px-2.5 py-1.5 rounded-lg border bg-neutral-900 hover:bg-neutral-800 border-neutral-800 text-neutral-300 hover:text-sky-300 text-xs font-medium transition cursor-pointer flex items-center gap-1.5"
-            title="Спидтест скорости соединения с сервером"
-          >
-            <Gauge className="w-3.5 h-3.5 text-sky-400" />
-            <span className="hidden md:inline">Спидтест</span>
-          </button>
-        )}
-
         <div className="relative" ref={settingsRef}>
           <button
             onClick={() => {
@@ -525,44 +515,72 @@ export const Navbar: React.FC<NavbarProps> = ({
                 </div>
               </form>
 
-              {/* Interface Theme Selector (persisted in localStorage) */}
-              {onChangeUiTheme && (
-                <div className="pt-2.5 border-t border-neutral-800 space-y-2">
-                  <div className="flex items-center gap-1.5 text-[11px] font-medium text-neutral-400">
-                    <Palette className="w-3.5 h-3.5 text-rose-400 shrink-0" />
-                    <span>Стиль интерфейса</span>
-                  </div>
-                  <div className="grid grid-cols-2 gap-1.5">
-                    {UI_THEMES.map((theme) => {
-                      const isActive = uiTheme === theme.id;
-                      return (
-                        <button
-                          key={theme.id}
-                          type="button"
-                          onClick={() => onChangeUiTheme(theme.id)}
-                          title={theme.description}
-                          className={`px-2.5 py-2 rounded-xl border text-left transition cursor-pointer flex items-center gap-2 ${
-                            isActive
-                              ? 'bg-neutral-800 border-rose-500/70 text-white shadow-sm'
-                              : 'bg-neutral-950/70 border-neutral-800 text-neutral-300 hover:bg-neutral-800/70 hover:border-neutral-700'
+              {/* Interface Theme Selector behind Context Button */}
+              {onChangeUiTheme && (() => {
+                const activeThemeMeta = UI_THEMES.find((t) => t.id === uiTheme) || UI_THEMES[0];
+                return (
+                  <div className="pt-2.5 border-t border-neutral-800 space-y-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowThemeSection((prev) => !prev)}
+                      className="w-full px-3 py-2 rounded-xl bg-neutral-950/90 hover:bg-neutral-800 border border-neutral-800 transition cursor-pointer flex items-center justify-between gap-2 text-left"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <Palette className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                        <span className="text-xs font-semibold text-white truncate">
+                          Стиль интерфейса
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <span
+                          className="w-3.5 h-3.5 rounded-full border border-white/20 shrink-0"
+                          style={{
+                            background: `linear-gradient(135deg, ${activeThemeMeta.swatches[1]} 0%, ${activeThemeMeta.swatches[2]} 100%)`,
+                          }}
+                        />
+                        <span className="text-[10px] text-neutral-400">{activeThemeMeta.name}</span>
+                        <ChevronDown
+                          className={`w-3.5 h-3.5 text-neutral-400 transition-transform ${
+                            showThemeSection ? 'rotate-180' : ''
                           }`}
-                        >
-                          <span
-                            className="w-4 h-4 rounded-full shrink-0 border border-white/15 flex items-center justify-center overflow-hidden"
-                            style={{
-                              background: `linear-gradient(135deg, ${theme.swatches[1]} 0%, ${theme.swatches[2]} 100%)`,
-                            }}
-                          />
-                          <span className="text-[11px] font-medium truncate flex-1">
-                            {theme.name}
-                          </span>
-                          {isActive && <Check className="w-3 h-3 text-rose-400 shrink-0" />}
-                        </button>
-                      );
-                    })}
+                        />
+                      </div>
+                    </button>
+
+                    {showThemeSection && (
+                      <div className="grid grid-cols-2 gap-1.5 p-2 rounded-xl bg-neutral-950/80 border border-neutral-800">
+                        {UI_THEMES.map((theme) => {
+                          const isActive = uiTheme === theme.id;
+                          return (
+                            <button
+                              key={theme.id}
+                              type="button"
+                              onClick={() => onChangeUiTheme(theme.id)}
+                              title={theme.description}
+                              className={`px-2.5 py-2 rounded-xl border text-left transition cursor-pointer flex items-center gap-2 ${
+                                isActive
+                                  ? 'bg-neutral-800 border-rose-500/70 text-white shadow-sm'
+                                  : 'bg-neutral-950/70 border-neutral-800 text-neutral-300 hover:bg-neutral-800/70 hover:border-neutral-700'
+                              }`}
+                            >
+                              <span
+                                className="w-4 h-4 rounded-full shrink-0 border border-white/15 flex items-center justify-center overflow-hidden"
+                                style={{
+                                  background: `linear-gradient(135deg, ${theme.swatches[1]} 0%, ${theme.swatches[2]} 100%)`,
+                                }}
+                              />
+                              <span className="text-[11px] font-medium truncate flex-1">
+                                {theme.name}
+                              </span>
+                              {isActive && <Check className="w-3 h-3 text-rose-400 shrink-0" />}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
-                </div>
-              )}
+                );
+              })()}
 
               {/* Ambilight Toggle */}
               {onToggleAmbilight && (
@@ -593,9 +611,9 @@ export const Navbar: React.FC<NavbarProps> = ({
                 </div>
               )}
 
-              {/* Video Drawing Mode Toggle & Color Picker (off by default) */}
+              {/* Video Drawing Mode Toggle & Brush Color behind separate button */}
               {onToggleVideoDraw && (
-                <div className="pt-2.5 border-t border-neutral-800 space-y-2.5">
+                <div className="pt-2.5 border-t border-neutral-800 space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2 min-w-0">
                       <Pencil className="w-3.5 h-3.5 text-rose-400 shrink-0" />
@@ -623,69 +641,110 @@ export const Navbar: React.FC<NavbarProps> = ({
                   </div>
 
                   {onChangeVideoDrawColor && (
-                    <div className="flex items-center justify-between gap-1.5 pl-5">
-                      <span className="text-[10px] text-neutral-400">Цвет кисти:</span>
-                      <div className="flex items-center gap-1.5">
-                        {['#f43f5e', '#facc15', '#34d399', '#38bdf8', '#a78bfa', '#ffffff'].map((hex) => {
-                          const selected = videoDrawColor.toLowerCase() === hex;
-                          return (
-                            <button
-                              key={hex}
-                              type="button"
-                              onClick={() => onChangeVideoDrawColor(hex)}
-                              className={`w-4 h-4 rounded-full border transition cursor-pointer ${
-                                selected
-                                  ? 'ring-2 ring-white ring-offset-1 ring-offset-neutral-900 border-white scale-110'
-                                  : 'border-white/25 hover:scale-110'
-                              }`}
-                              style={{ backgroundColor: hex }}
-                              title={`Цвет ${hex}`}
-                            />
-                          );
-                        })}
-                        <label
-                          className="w-4 h-4 rounded-full border border-neutral-600 overflow-hidden cursor-pointer flex items-center justify-center bg-gradient-to-tr from-rose-500 via-amber-400 to-sky-400"
-                          title="Выбрать произвольный цвет"
-                        >
-                          <input
-                            type="color"
-                            value={videoDrawColor}
-                            onChange={(e) => onChangeVideoDrawColor(e.target.value)}
-                            className="opacity-0 w-0 h-0 absolute"
+                    <div className="space-y-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setShowBrushColorSection((prev) => !prev)}
+                        className="w-full px-2.5 py-1.5 rounded-xl bg-neutral-950/90 hover:bg-neutral-800 border border-neutral-800 transition cursor-pointer flex items-center justify-between gap-2"
+                      >
+                        <span className="text-[11px] font-medium text-neutral-300">Цвет кисти</span>
+                        <div className="flex items-center gap-1.5">
+                          <span
+                            className="w-3.5 h-3.5 rounded-full border border-white/25"
+                            style={{ backgroundColor: videoDrawColor }}
                           />
-                        </label>
-                      </div>
+                          <ChevronDown
+                            className={`w-3.5 h-3.5 text-neutral-400 transition-transform ${
+                              showBrushColorSection ? 'rotate-180' : ''
+                            }`}
+                          />
+                        </div>
+                      </button>
+
+                      {showBrushColorSection && (
+                        <div className="flex items-center justify-center gap-2 p-2 rounded-xl bg-neutral-950/80 border border-neutral-800">
+                          {['#f43f5e', '#facc15', '#34d399', '#38bdf8', '#a78bfa', '#ffffff'].map((hex) => {
+                            const selected = videoDrawColor.toLowerCase() === hex;
+                            return (
+                              <button
+                                key={hex}
+                                type="button"
+                                onClick={() => onChangeVideoDrawColor(hex)}
+                                className={`w-5 h-5 rounded-full border transition cursor-pointer ${
+                                  selected
+                                    ? 'ring-2 ring-white ring-offset-1 ring-offset-neutral-900 border-white scale-110'
+                                    : 'border-white/25 hover:scale-110'
+                                }`}
+                                style={{ backgroundColor: hex }}
+                                title={`Цвет ${hex}`}
+                              />
+                            );
+                          })}
+                          <label
+                            className="w-5 h-5 rounded-full border border-neutral-600 overflow-hidden cursor-pointer flex items-center justify-center bg-gradient-to-tr from-rose-500 via-amber-400 to-sky-400"
+                            title="Выбрать произвольный цвет"
+                          >
+                            <input
+                              type="color"
+                              value={videoDrawColor}
+                              onChange={(e) => onChangeVideoDrawColor(e.target.value)}
+                              className="opacity-0 w-0 h-0 absolute"
+                            />
+                          </label>
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
               )}
 
-              {/* Chat Notification Sound Toggle (on by default) */}
-              {onToggleChatSound && (
+              {/* Compact Icon-Only Row: Notifications (Icon + Switch) & Mechanics (Icon Only) */}
+              {(onToggleChatSound || onOpenMechanics) && (
                 <div className="pt-2.5 border-t border-neutral-800 flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <Bell className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                    <div className="min-w-0">
-                      <div className="text-[11px] font-medium text-neutral-200 leading-tight">
-                        Звук сообщений в чате
-                      </div>
-                      <div className="text-[10px] text-neutral-500 leading-tight mt-0.5">
-                        Короткий сигнал при новом сообщении
-                      </div>
+                  {onToggleChatSound ? (
+                    <div
+                      className="flex items-center gap-2 px-2.5 py-1.5 rounded-xl bg-neutral-950/80 border border-neutral-800"
+                      title={chatSoundEnabled ? 'Уведомления чата включены' : 'Уведомления чата выключены'}
+                    >
+                      <Bell
+                        className={`w-4 h-4 shrink-0 ${
+                          chatSoundEnabled ? 'text-emerald-400' : 'text-neutral-500'
+                        }`}
+                      />
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={chatSoundEnabled}
+                        aria-label="Уведомления чата"
+                        onClick={() => onToggleChatSound(!chatSoundEnabled)}
+                        className={`w-9 h-5 rounded-full transition-colors p-0.5 shrink-0 cursor-pointer flex items-center ${
+                          chatSoundEnabled
+                            ? 'bg-rose-600 justify-end'
+                            : 'bg-neutral-800 border border-neutral-700 justify-start'
+                        }`}
+                        title={chatSoundEnabled ? 'Выключить уведомления' : 'Включить уведомления'}
+                      >
+                        <span className="w-4 h-4 rounded-full bg-white shadow-sm block" />
+                      </button>
                     </div>
-                  </div>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={chatSoundEnabled}
-                    onClick={() => onToggleChatSound(!chatSoundEnabled)}
-                    className={`w-9 h-5 rounded-full transition-colors p-0.5 shrink-0 cursor-pointer flex items-center ${
-                      chatSoundEnabled ? 'bg-rose-600 justify-end' : 'bg-neutral-800 border border-neutral-700 justify-start'
-                    }`}
-                    title={chatSoundEnabled ? 'Выключить звук чата' : 'Включить звук чата'}
-                  >
-                    <span className="w-4 h-4 rounded-full bg-white shadow-sm block" />
-                  </button>
+                  ) : (
+                    <div />
+                  )}
+
+                  {onOpenMechanics && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowSettings(false);
+                        onOpenMechanics('player');
+                      }}
+                      aria-label="Все механики и команды"
+                      title="Все механики и команды"
+                      className="w-9 h-9 rounded-xl bg-neutral-950/90 hover:bg-neutral-800 border border-neutral-800 hover:border-amber-500/40 transition cursor-pointer flex items-center justify-center shrink-0"
+                    >
+                      <BookOpen className="w-4 h-4 text-amber-400" />
+                    </button>
+                  )}
                 </div>
               )}
 
@@ -732,60 +791,32 @@ export const Navbar: React.FC<NavbarProps> = ({
                 </div>
               )}
 
-              {/* Dedicated Mechanics & Commands Guide + Speedtest Buttons */}
-              {(onOpenMechanics || onOpenSpeedtest) && (
-                <div className="pt-2.5 border-t border-neutral-800 space-y-2">
-                  {onOpenMechanics && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowSettings(false);
-                        onOpenMechanics('player');
-                      }}
-                      className="w-full px-3 py-2.5 rounded-xl bg-neutral-950/90 hover:bg-neutral-800 border border-neutral-800 hover:border-amber-500/40 transition cursor-pointer flex items-center justify-between gap-2 text-left group"
-                    >
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <div className="w-7 h-7 rounded-lg bg-amber-500/15 border border-amber-500/30 flex items-center justify-center shrink-0">
-                          <BookOpen className="w-3.5 h-3.5 text-amber-400" />
+              {/* Detailed Host Server Traffic Usage Statistics */}
+              {onOpenServerTraffic && (
+                <div className="pt-2.5 border-t border-neutral-800">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowSettings(false);
+                      onOpenServerTraffic();
+                    }}
+                    className="w-full px-3 py-2.5 rounded-xl bg-neutral-950/90 hover:bg-neutral-800 border border-neutral-800 hover:border-emerald-500/40 transition cursor-pointer flex items-center justify-between gap-2 text-left group"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div className="w-7 h-7 rounded-lg bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center shrink-0">
+                        <Activity className="w-3.5 h-3.5 text-emerald-400" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-white truncate">
+                          Трафик хост-сервера
                         </div>
-                        <div className="min-w-0">
-                          <div className="text-xs font-semibold text-white truncate">
-                            Все механики и команды
-                          </div>
-                          <div className="text-[10px] text-neutral-400 truncate">
-                            Плеер, спойлеры, Pin, RP-действия
-                          </div>
+                        <div className="text-[10px] text-neutral-400 truncate">
+                          Детальная статистика IN/OUT, сокетов и RAM
                         </div>
                       </div>
-                      <ChevronRight className="w-4 h-4 text-neutral-500 group-hover:text-amber-300 transition shrink-0" />
-                    </button>
-                  )}
-
-                  {onOpenSpeedtest && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowSettings(false);
-                        onOpenSpeedtest();
-                      }}
-                      className="w-full px-3 py-2.5 rounded-xl bg-neutral-950/90 hover:bg-neutral-800 border border-neutral-800 hover:border-sky-500/40 transition cursor-pointer flex items-center justify-between gap-2 text-left group"
-                    >
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <div className="w-7 h-7 rounded-lg bg-sky-500/15 border border-sky-500/30 flex items-center justify-center shrink-0">
-                          <Gauge className="w-3.5 h-3.5 text-sky-400" />
-                        </div>
-                        <div className="min-w-0">
-                          <div className="text-xs font-semibold text-white truncate">
-                            Спидтест до сервера
-                          </div>
-                          <div className="text-[10px] text-neutral-400 truncate">
-                            Пинг, скорость загрузки и отдачи
-                          </div>
-                        </div>
-                      </div>
-                      <ChevronRight className="w-4 h-4 text-neutral-500 group-hover:text-sky-300 transition shrink-0" />
-                    </button>
-                  )}
+                    </div>
+                    <ChevronRight className="w-4 h-4 text-neutral-500 group-hover:text-emerald-300 transition shrink-0" />
+                  </button>
                 </div>
               )}
 

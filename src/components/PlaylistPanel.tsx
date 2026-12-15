@@ -70,6 +70,8 @@ interface PlaylistPanelProps {
   localTrackMismatches?: Record<string, string>;
   localLibraryLabel?: string | null;
   localLibraryCount?: number;
+  p2pEnabled?: boolean;
+  onToggleP2P?: (enabled: boolean) => void;
   p2pDownloads?: Record<string, P2PDownloadState>;
   onRegisterLocalTrack?: (fileId: string, file: File) => void;
   onRevokeLocalTrack?: (fileId: string) => void;
@@ -106,6 +108,8 @@ export const PlaylistPanel: React.FC<PlaylistPanelProps> = ({
   localTrackMismatches,
   localLibraryLabel,
   localLibraryCount = 0,
+  p2pEnabled = false,
+  onToggleP2P,
   p2pDownloads = {},
   onRegisterLocalTrack,
   onRevokeLocalTrack,
@@ -615,7 +619,25 @@ export const PlaylistPanel: React.FC<PlaylistPanelProps> = ({
               ? '2 потока'
               : '4 потока'}
           </button>
-          {onAddP2PTracks && (
+          {onToggleP2P && (
+            <label
+              className={`px-2 py-1 rounded-lg border text-[11px] font-semibold flex items-center gap-1 transition cursor-pointer select-none ${
+                p2pEnabled
+                  ? 'bg-emerald-600/20 border-emerald-500/45 text-emerald-200'
+                  : 'bg-neutral-900 hover:bg-neutral-800 border-neutral-800 text-neutral-400 hover:text-neutral-200'
+              }`}
+              title="Включить P2P-раздачу видео напрямую (может не работать за строгим NAT/VPN)"
+            >
+              <input
+                type="checkbox"
+                checked={p2pEnabled}
+                onChange={(e) => onToggleP2P(e.target.checked)}
+                className="w-3 h-3 rounded accent-emerald-500 cursor-pointer shrink-0"
+              />
+              <span>P2P</span>
+            </label>
+          )}
+          {p2pEnabled && onAddP2PTracks && (
             <button
               type="button"
               onClick={() => p2pAddInputRef.current?.click()}
@@ -623,7 +645,7 @@ export const PlaylistPanel: React.FC<PlaylistPanelProps> = ({
               title="Раздать видео напрямую друзьям (P2P-сеть без нагрузки на сервер)"
             >
               <Share2 className="w-3.5 h-3.5 text-emerald-400" />
-              <span className="hidden sm:inline">P2P</span>
+              <span className="hidden sm:inline">Раздать</span>
             </button>
           )}
           {onAddLocalTracks && (
@@ -883,7 +905,7 @@ export const PlaylistPanel: React.FC<PlaylistPanelProps> = ({
               >
                 <UploadCloud className="w-4 h-4" /> Загрузить на сервер
               </button>
-              {onAddP2PTracks && (
+              {p2pEnabled && onAddP2PTracks && (
                 <button
                   type="button"
                   onClick={() => p2pAddInputRef.current?.click()}
@@ -1037,15 +1059,26 @@ export const PlaylistPanel: React.FC<PlaylistPanelProps> = ({
                         </span>
                       )}
                       {isPeerZeroServer && !hasLocalBound && !p2pDl && onStartP2PDownload && (isP2PTrack || p2pSeeders > 0) && (
-                        <button
-                          type="button"
-                          onClick={() => onStartP2PDownload(item)}
-                          className="text-[9px] px-1.5 py-0.2 rounded bg-emerald-600/25 hover:bg-emerald-600/40 border border-emerald-500/45 text-emerald-200 font-semibold inline-flex items-center gap-0.5 transition cursor-pointer"
-                          title="Скачать видео напрямую у участников по P2P"
-                        >
-                          <Download className="w-2.5 h-2.5" />
-                          <span>P2P {p2pSeeders > 0 ? `(${p2pSeeders})` : ''}</span>
-                        </button>
+                        p2pEnabled ? (
+                          <button
+                            type="button"
+                            onClick={() => onStartP2PDownload(item)}
+                            className="text-[9px] px-1.5 py-0.2 rounded bg-emerald-600/25 hover:bg-emerald-600/40 border border-emerald-500/45 text-emerald-200 font-semibold inline-flex items-center gap-0.5 transition cursor-pointer"
+                            title="Скачать видео напрямую у участников по P2P"
+                          >
+                            <Download className="w-2.5 h-2.5" />
+                            <span>P2P {p2pSeeders > 0 ? `(${p2pSeeders})` : ''}</span>
+                          </button>
+                        ) : onToggleP2P ? (
+                          <button
+                            type="button"
+                            onClick={() => onToggleP2P(true)}
+                            className="text-[9px] px-1.5 py-0.2 rounded bg-neutral-800 hover:bg-neutral-700 border border-neutral-700 text-neutral-300 font-medium inline-flex items-center gap-0.5 transition cursor-pointer"
+                            title="Включить P2P для скачивания от участников"
+                          >
+                            <span>Вкл. P2P</span>
+                          </button>
+                        ) : null
                       )}
                       {isPeerZeroServer && !hasLocalBound && onPickLocalFileForTrack && (
                         <button

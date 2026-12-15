@@ -101,6 +101,58 @@ export interface RoomUploadProgress {
   uploaderName?: string;
 }
 
+export interface P2PRelayIncomingPayload {
+  transferId: string;
+  fromUserId: string;
+  fromNickname: string;
+  fileName: string;
+  size: number;
+  mimeType: string;
+  relayUrl: string;
+}
+
+export interface TrafficCategoryStats {
+  inBytes: number;
+  outBytes: number;
+  requests: number;
+}
+
+export interface ServerTrafficStats {
+  startedAt: number;
+  uptimeSeconds: number;
+  totalInBytes: number;
+  totalOutBytes: number;
+  currentInBps: number;
+  currentOutBps: number;
+  peakInBps: number;
+  peakOutBps: number;
+  categories: {
+    videoUpload: TrafficCategoryStats;
+    videoStream: TrafficCategoryStats;
+    chatMedia: TrafficCategoryStats;
+    p2pRelay: TrafficCategoryStats;
+    socketIo: TrafficCategoryStats;
+    apiAndStatic: TrafficCategoryStats;
+  };
+  resources: {
+    activeVideoRooms: number;
+    activeChatRooms: number;
+    activeP2PRooms: number;
+    onlineUsers: number;
+    activeStreams: number;
+    activeUploads: number;
+    memoryRssMb: number;
+    heapUsedMb: number;
+    storage: {
+      videoRoomsBytes: number;
+      chatMediaBytes: number;
+      globalChatMediaBytes: number;
+      p2pRelayBytes: number;
+      totalBytes: number;
+    };
+  };
+}
+
 export interface ReadyCheckState {
   id: string;
   startedBy: string;
@@ -290,6 +342,7 @@ export interface ServerToClientEvents {
   'global_p2p:offer': (payload: GlobalP2PIncomingOffer) => void;
   'global_p2p:decision': (payload: GlobalP2PDecisionPayload & { fromUserId: string }) => void;
   'global_p2p:signal': (payload: P2PSignalPayload & { fromUserId: string; transferId: string }) => void;
+  'p2p_relay:incoming': (payload: P2PRelayIncomingPayload) => void;
   'room:init_state': (state: RoomState) => void;
   'room:user_joined': (user: User) => void;
   'room:user_left': (payload: { userId: string; newHostId?: string }) => void;

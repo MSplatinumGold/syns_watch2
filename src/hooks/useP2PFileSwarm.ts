@@ -244,7 +244,9 @@ export function useP2PFileSwarm({
       };
     });
 
-    setDownloads(next);
+    setDownloads((prev) =>
+      Object.keys(prev).length === 0 && Object.keys(next).length === 0 ? prev : next
+    );
   }, []);
 
   const refreshSeedSummary = useCallback(() => {
@@ -261,7 +263,11 @@ export function useP2PFileSwarm({
     });
 
     const sorted = Array.from(seedIds).sort();
-    setSeededTrackIdsState(sorted);
+    setSeededTrackIdsState((prev) =>
+      prev.length === sorted.length && prev.every((id, idx) => id === sorted[idx])
+        ? prev
+        : sorted
+    );
 
     if (!isConnected || !socketRef.current) return;
     const serialized = sorted.join(',');

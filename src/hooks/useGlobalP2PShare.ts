@@ -5,8 +5,12 @@ import type {
   ClientToServerEvents,
   GlobalP2PIncomingOffer,
   P2PSignalPayload,
+  P2PRelayIncomingPayload,
   ServerToClientEvents,
 } from '../types/watchparty.ts';
+import { resolveServerUrl } from '../utils/serverConfig.ts';
+
+const MAX_RELAY_FILE_BYTES = 50 * 1024 * 1024; // 50 MB server relay cap
 
 const CHUNK_SIZE = 32 * 1024; // 32 KB binary frame
 const HIGH_WATERMARK = 512 * 1024;
@@ -31,6 +35,7 @@ export interface OutgoingP2PTransfer {
   sentBytes: number;
   speedBps: number;
   status: 'waiting' | 'sending' | 'completed' | 'rejected' | 'cancelled' | 'error';
+  viaServer?: boolean;
   errorMessage?: string;
 }
 
@@ -45,6 +50,7 @@ export interface IncomingP2PTransfer {
   speedBps: number;
   status: 'pending' | 'receiving' | 'completed' | 'declined' | 'error';
   blobUrl?: string;
+  viaServer?: boolean;
   errorMessage?: string;
 }
 
@@ -96,6 +102,7 @@ export function useGlobalP2PShare(
   const incomingCtxRef = useRef<Map<string, IncomingConnectionCtx>>(new Map());
   const incomingMetaRef = useRef<Map<string, IncomingP2PTransfer>>(new Map());
   const createdBlobUrlsRef = useRef<Set<string>>(new Set());
+  const relayXhrRef = useRef<Map<string, XMLHttpRequest>>(new Map());
 
   const closeOutgoingCtx = useCallback((key: string) => {
     const ctx = outgoingCtxRef.current.get(key);
@@ -528,10 +535,31 @@ export function useGlobalP2PShare(
     socket.on('global_p2p:decision', onDecision);
     socket.on('global_p2p:signal', onSignal);
 
+    const onRelayIncoming = (payload: P2PRelayIncomingPayload) => {
+      const resolvedUrl = resolveServerUrl(payload.relayUrl);
+      const item: IncomingP2PTransfer = {
+        transferId: payload.transferId,
+        fromUserId: payload.fromUserId,
+        fromNickname: payload.fromNickname,
+        fileName: payload.fileName,
+        size: payload.size,
+        mimeType: payload.mimeType || 'application/octet-stream',
+        receivedBytes: payload.size,
+        speedBps: 0,
+        status: 'completed',
+        blobUrl: resolvedUrl,
+        viaServer: true,
+      };
+      incomingMetaRef.current.set(item.transferId, item);
+      setIncomingTransfers((prev) => [item, ...prev.filter((i) => i.transferId !== item.transferId)]);
+    };
+    socket.on('p2p_relay:incoming', onRelayIncoming);
+
     return () => {
       socket.off('global_p2p:offer', onOffer);
       socket.off('global_p2p:decision', onDecision);
       socket.off('global_p2p:signal', onSignal);
+      socket.off('p2p_relay:incoming', onRelayIncoming);
     };
   }, [socket, isConnected, closeIncomingCtx, closeOutgoingCtx, startOutgoingConnection]);
 
@@ -539,51 +567,181 @@ export function useGlobalP2PShare(
     return () => {
       outgoingCtxRef.current.forEach((_v, k) => closeOutgoingCtx(k));
       incomingCtxRef.current.forEach((_v, k) => closeIncomingCtx(k));
+      relayXhrRef.current.forEach((xhr) => xhr.abort());
+      relayXhrRef.current.clear();
       createdBlobUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
       createdBlobUrlsRef.current.clear();
     };
   }, [closeIncomingCtx, closeOutgoingCtx]);
 
-  const sendFilesToUsers = useCallback((files: File[], recipients: AppUserPresence[]) => {
-    const sock = socketRef.current;
-    if (!sock || !sock.connected || files.length === 0 || recipients.length === 0) return;
+  const sendFilesToUsers = useCallback(
+    (files: File[], recipients: AppUserPresence[], useP2P = true) => {
+      const sock = socketRef.current;
+      if (!sock || !sock.connected || files.length === 0 || recipients.length === 0) return;
 
-    const targetIds = recipients.map((r) => r.id);
-    const newEntries: OutgoingP2PTransfer[] = [];
+      const targetIds = recipients.map((r) => r.id);
+      const newEntries: OutgoingP2PTransfer[] = [];
 
-    for (const file of files) {
-      if (file.size <= 0) continue;
-      const transferId = createTransferId();
-      outgoingFilesRef.current.set(transferId, file);
+      if (!useP2P) {
+        for (const file of files) {
+          if (file.size <= 0) continue;
+          const transferId = createTransferId();
+          const entryKeys = recipients.map((r) => `${transferId}:${r.id}`);
 
-      sock.emit('global_p2p:offer', {
-        transferId,
-        fileName: file.name || 'file',
-        size: file.size,
-        mimeType: file.type || 'application/octet-stream',
-        targetUserIds: targetIds,
-      });
+          if (file.size > MAX_RELAY_FILE_BYTES) {
+            for (const recipient of recipients) {
+              newEntries.push({
+                key: `${transferId}:${recipient.id}`,
+                transferId,
+                targetUserId: recipient.id,
+                targetNickname: recipient.nickname,
+                fileName: file.name || 'file',
+                size: file.size,
+                mimeType: file.type || 'application/octet-stream',
+                sentBytes: 0,
+                speedBps: 0,
+                status: 'error',
+                viaServer: true,
+                errorMessage: 'Лимит через сервер 50 МБ — для больших файлов включите P2P',
+              });
+            }
+            continue;
+          }
 
-      for (const recipient of recipients) {
-        newEntries.push({
-          key: `${transferId}:${recipient.id}`,
+          for (const recipient of recipients) {
+            newEntries.push({
+              key: `${transferId}:${recipient.id}`,
+              transferId,
+              targetUserId: recipient.id,
+              targetNickname: recipient.nickname,
+              fileName: file.name || 'file',
+              size: file.size,
+              mimeType: file.type || 'application/octet-stream',
+              sentBytes: 0,
+              speedBps: 0,
+              status: 'sending',
+              viaServer: true,
+            });
+          }
+
+          const formData = new FormData();
+          formData.append('targetUserIds', JSON.stringify(targetIds));
+          formData.append('transferId', transferId);
+          formData.append('file', file);
+
+          const xhr = new XMLHttpRequest();
+          relayXhrRef.current.set(transferId, xhr);
+          const startedAt = Date.now();
+          let lastUiAt = 0;
+
+          xhr.open('POST', resolveServerUrl('/api/p2p-relay/upload'), true);
+          if (sock.id) {
+            xhr.setRequestHeader('x-socket-id', sock.id);
+          }
+
+          xhr.upload.onprogress = (ev) => {
+            if (!ev.lengthComputable) return;
+            const now = Date.now();
+            if (now - lastUiAt < 180 && ev.loaded < ev.total) return;
+            lastUiAt = now;
+            const elapsedSec = Math.max(0.1, (now - startedAt) / 1000);
+            const speed = Math.round(ev.loaded / elapsedSec);
+            const sent = Math.min(file.size, ev.loaded);
+            setOutgoingTransfers((prev) =>
+              prev.map((item) =>
+                entryKeys.includes(item.key)
+                  ? { ...item, sentBytes: sent, speedBps: speed, status: 'sending' }
+                  : item
+              )
+            );
+          };
+
+          xhr.onload = () => {
+            relayXhrRef.current.delete(transferId);
+            if (xhr.status >= 200 && xhr.status < 300) {
+              setOutgoingTransfers((prev) =>
+                prev.map((item) =>
+                  entryKeys.includes(item.key)
+                    ? { ...item, sentBytes: file.size, speedBps: 0, status: 'completed' }
+                    : item
+                )
+              );
+            } else {
+              let errMsg = 'Ошибка серверной отправки';
+              try {
+                const parsed = JSON.parse(xhr.responseText);
+                if (parsed?.error) errMsg = parsed.error;
+              } catch {}
+              setOutgoingTransfers((prev) =>
+                prev.map((item) =>
+                  entryKeys.includes(item.key)
+                    ? { ...item, status: 'error', speedBps: 0, errorMessage: errMsg }
+                    : item
+                )
+              );
+            }
+          };
+
+          xhr.onerror = () => {
+            relayXhrRef.current.delete(transferId);
+            setOutgoingTransfers((prev) =>
+              prev.map((item) =>
+                entryKeys.includes(item.key)
+                  ? { ...item, status: 'error', speedBps: 0, errorMessage: 'Сбой соединения с сервером' }
+                  : item
+              )
+            );
+          };
+
+          xhr.onabort = () => {
+            relayXhrRef.current.delete(transferId);
+          };
+
+          xhr.send(formData);
+        }
+
+        if (newEntries.length > 0) {
+          setOutgoingTransfers((prev) => [...newEntries, ...prev]);
+        }
+        return;
+      }
+
+      for (const file of files) {
+        if (file.size <= 0) continue;
+        const transferId = createTransferId();
+        outgoingFilesRef.current.set(transferId, file);
+
+        sock.emit('global_p2p:offer', {
           transferId,
-          targetUserId: recipient.id,
-          targetNickname: recipient.nickname,
           fileName: file.name || 'file',
           size: file.size,
           mimeType: file.type || 'application/octet-stream',
-          sentBytes: 0,
-          speedBps: 0,
-          status: 'waiting',
+          targetUserIds: targetIds,
         });
-      }
-    }
 
-    if (newEntries.length > 0) {
-      setOutgoingTransfers((prev) => [...newEntries, ...prev]);
-    }
-  }, []);
+        for (const recipient of recipients) {
+          newEntries.push({
+            key: `${transferId}:${recipient.id}`,
+            transferId,
+            targetUserId: recipient.id,
+            targetNickname: recipient.nickname,
+            fileName: file.name || 'file',
+            size: file.size,
+            mimeType: file.type || 'application/octet-stream',
+            sentBytes: 0,
+            speedBps: 0,
+            status: 'waiting',
+            viaServer: false,
+          });
+        }
+      }
+
+      if (newEntries.length > 0) {
+        setOutgoingTransfers((prev) => [...newEntries, ...prev]);
+      }
+    },
+    []
+  );
 
   const acceptIncomingTransfer = useCallback((transferId: string) => {
     const meta = incomingMetaRef.current.get(transferId);
@@ -621,9 +779,19 @@ export function useGlobalP2PShare(
   const cancelOutgoingTransfer = useCallback(
     (key: string) => {
       closeOutgoingCtx(key);
+      const colonIdx = key.indexOf(':');
+      const tId = colonIdx > 0 ? key.slice(0, colonIdx) : '';
+      if (tId) {
+        const xhr = relayXhrRef.current.get(tId);
+        if (xhr) {
+          xhr.abort();
+          relayXhrRef.current.delete(tId);
+        }
+      }
       setOutgoingTransfers((prev) =>
         prev.map((item) =>
-          item.key === key && (item.status === 'waiting' || item.status === 'sending')
+          (item.key === key || (tId && item.viaServer && item.transferId === tId)) &&
+          (item.status === 'waiting' || item.status === 'sending')
             ? { ...item, status: 'cancelled' }
             : item
         )
@@ -635,7 +803,7 @@ export function useGlobalP2PShare(
   const dismissIncomingTransfer = useCallback(
     (transferId: string) => {
       const target = incomingMetaRef.current.get(transferId);
-      if (target?.blobUrl) {
+      if (target?.blobUrl && target.blobUrl.startsWith('blob:')) {
         URL.revokeObjectURL(target.blobUrl);
         createdBlobUrlsRef.current.delete(target.blobUrl);
       }

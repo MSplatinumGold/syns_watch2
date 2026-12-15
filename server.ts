@@ -19,6 +19,8 @@ import type {
   ChatReplyRef,
   ClientToServerEvents,
   ServerToClientEvents,
+  ServerTrafficStats,
+  TrafficCategoryStats,
 } from './src/types/watchparty.ts';
 import { resolveStickerUrl } from './src/utils/stickers.ts';
 
@@ -28,6 +30,7 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT) || 3000;
 const STORAGE_BASE_DIR = path.join(process.cwd(), 'storage', 'rooms');
 const GLOBAL_CHAT_MEDIA_DIR = path.join(process.cwd(), 'storage', 'global_chat_media');
+const P2P_RELAY_DIR = path.join(process.cwd(), 'storage', 'p2p_relay');
 
 // Ensure base storage directories exist
 if (!fs.existsSync(STORAGE_BASE_DIR)) {
@@ -36,6 +39,74 @@ if (!fs.existsSync(STORAGE_BASE_DIR)) {
 if (!fs.existsSync(GLOBAL_CHAT_MEDIA_DIR)) {
   fs.mkdirSync(GLOBAL_CHAT_MEDIA_DIR, { recursive: true });
 }
+if (!fs.existsSync(P2P_RELAY_DIR)) {
+  fs.mkdirSync(P2P_RELAY_DIR, { recursive: true });
+}
+
+// -----------------------------------------------------------------------------
+// Lightweight In-Memory Server Traffic Telemetry (Zero disk I/O, O(1) per packet)
+// -----------------------------------------------------------------------------
+const TRAFFIC_STARTED_AT = Date.now();
+const trafficCategories: {
+  videoUpload: TrafficCategoryStats;
+  videoStream: TrafficCategoryStats;
+  chatMedia: TrafficCategoryStats;
+  p2pRelay: TrafficCategoryStats;
+  socketIo: TrafficCategoryStats;
+  apiAndStatic: TrafficCategoryStats;
+} = {
+  videoUpload: { inBytes: 0, outBytes: 0, requests: 0 },
+  videoStream: { inBytes: 0, outBytes: 0, requests: 0 },
+  chatMedia: { inBytes: 0, outBytes: 0, requests: 0 },
+  p2pRelay: { inBytes: 0, outBytes: 0, requests: 0 },
+  socketIo: { inBytes: 0, outBytes: 0, requests: 0 },
+  apiAndStatic: { inBytes: 0, outBytes: 0, requests: 0 },
+};
+
+let activeStreamCount = 0;
+let currentInBps = 0;
+let currentOutBps = 0;
+let peakInBps = 0;
+let peakOutBps = 0;
+let prevSampleIn = 0;
+let prevSampleOut = 0;
+let prevSampleAt = Date.now();
+
+function getTotalTrafficIn(): number {
+  return (
+    trafficCategories.videoUpload.inBytes +
+    trafficCategories.videoStream.inBytes +
+    trafficCategories.chatMedia.inBytes +
+    trafficCategories.p2pRelay.inBytes +
+    trafficCategories.socketIo.inBytes +
+    trafficCategories.apiAndStatic.inBytes
+  );
+}
+
+function getTotalTrafficOut(): number {
+  return (
+    trafficCategories.videoUpload.outBytes +
+    trafficCategories.videoStream.outBytes +
+    trafficCategories.chatMedia.outBytes +
+    trafficCategories.p2pRelay.outBytes +
+    trafficCategories.socketIo.outBytes +
+    trafficCategories.apiAndStatic.outBytes
+  );
+}
+
+setInterval(() => {
+  const now = Date.now();
+  const elapsedSec = Math.max(0.25, (now - prevSampleAt) / 1000);
+  const nowIn = getTotalTrafficIn();
+  const nowOut = getTotalTrafficOut();
+  currentInBps = Math.max(0, Math.round((nowIn - prevSampleIn) / elapsedSec));
+  currentOutBps = Math.max(0, Math.round((nowOut - prevSampleOut) / elapsedSec));
+  if (currentInBps > peakInBps) peakInBps = currentInBps;
+  if (currentOutBps > peakOutBps) peakOutBps = currentOutBps;
+  prevSampleIn = nowIn;
+  prevSampleOut = nowOut;
+  prevSampleAt = now;
+}, 2000);
 
 const LAN_HASH_SALT = crypto.randomBytes(16).toString('hex');
 
@@ -121,7 +192,8 @@ function isValidFileId(fileId: unknown): fileId is string {
 
 function getRoomPlaylistBytes(room: ServerRoomState): number {
   return room.playlist.reduce(
-    (sum, item) => sum + (item.sourceMode === 'local' ? 0 : Number(item.size) || 0),
+    (sum, item) =>
+      sum + (item.sourceMode === 'local' || item.sourceMode === 'p2p' ? 0 : Number(item.size) || 0),
     0
   );
 }
@@ -546,6 +618,70 @@ const globalChatMediaUpload = multer({
   },
 });
 
+const MAX_RELAY_FILE_BYTES = 50 * 1024 * 1024; // 50 MB per file when P2P is off
+const MAX_RELAY_TOTAL_BYTES = 150 * 1024 * 1024; // 150 MB global relay FIFO pool
+const RELAY_TTL_MS = 15 * 60 * 1000; // 15 min TTL
+
+interface RelayFileEntry {
+  id: string;
+  roomKey: string;
+  filename: string;
+  originalName: string;
+  mimeType: string;
+  filePath: string;
+  size: number;
+  createdAt: number;
+}
+
+const relayFilesMap = new Map<string, RelayFileEntry>();
+let relayTotalBytes = 0;
+
+function removeRelayFileEntry(id: string) {
+  const entry = relayFilesMap.get(id);
+  if (!entry) return;
+  relayFilesMap.delete(id);
+  relayTotalBytes = Math.max(0, relayTotalBytes - entry.size);
+  fsPromises.unlink(entry.filePath).catch(() => {});
+}
+
+function purgeRelayFilesForRoom(roomKey: string) {
+  for (const [id, entry] of relayFilesMap.entries()) {
+    if (entry.roomKey === roomKey) {
+      removeRelayFileEntry(id);
+    }
+  }
+}
+
+setInterval(() => {
+  const now = Date.now();
+  for (const [id, entry] of relayFilesMap.entries()) {
+    if (now - entry.createdAt > RELAY_TTL_MS) {
+      removeRelayFileEntry(id);
+    }
+  }
+}, 60 * 1000);
+
+const p2pRelayStorage = multer.diskStorage({
+  destination: (_req, _file, cb) => {
+    if (!fs.existsSync(P2P_RELAY_DIR)) {
+      fs.mkdirSync(P2P_RELAY_DIR, { recursive: true });
+    }
+    cb(null, P2P_RELAY_DIR);
+  },
+  filename: (_req, file, cb) => {
+    const relayId = uuidv4();
+    const ext = path.extname(file.originalname).toLowerCase().slice(0, 12) || '';
+    cb(null, `${relayId}${ext}`);
+  },
+});
+
+const p2pRelayUpload = multer({
+  storage: p2pRelayStorage,
+  limits: {
+    fileSize: MAX_RELAY_FILE_BYTES,
+  },
+});
+
 const app = express();
 app.set('trust proxy', true);
 
@@ -572,12 +708,79 @@ app.use((req, res, next) => {
   );
   res.setHeader(
     'Access-Control-Expose-Headers',
-    'Content-Range, Accept-Ranges, Content-Length, Content-Type, x-server-disk-ms'
+    'Content-Range, Accept-Ranges, Content-Length, Content-Type'
   );
   if (req.method === 'OPTIONS') {
     res.status(204).end();
     return;
   }
+  next();
+});
+
+// O(1) Traffic Accounting Middleware (tracks HTTP IN/OUT per feature category without buffering or blocking streams)
+function classifyHttpTrafficCategory(urlPath: string): TrafficCategoryStats {
+  if (urlPath.startsWith('/api/rooms/') && urlPath.includes('/upload')) {
+    return trafficCategories.videoUpload;
+  }
+  if (urlPath.startsWith('/api/rooms/') && urlPath.includes('/stream/')) {
+    return trafficCategories.videoStream;
+  }
+  if (urlPath.startsWith('/api/global-chat/') || (urlPath.startsWith('/api/rooms/') && urlPath.includes('/chat/'))) {
+    return trafficCategories.chatMedia;
+  }
+  if (urlPath.startsWith('/api/p2p-relay')) {
+    return trafficCategories.p2pRelay;
+  }
+  return trafficCategories.apiAndStatic;
+}
+
+app.use((req, res, next) => {
+  if (req.path.startsWith('/socket.io/')) {
+    return next();
+  }
+  const cat = classifyHttpTrafficCategory(req.path);
+  cat.requests += 1;
+
+  const startBytesRead = req.socket?.bytesRead ?? 0;
+  const declaredContentLen = Number(req.headers['content-length'] || '0');
+  let inRecorded = false;
+  const recordIncomingBytes = () => {
+    if (inRecorded) return;
+    inRecorded = true;
+    const endBytesRead = req.socket?.bytesRead ?? startBytesRead;
+    const sockDelta = Math.max(0, endBytesRead - startBytesRead);
+    const estHeader = req.method === 'GET' || req.method === 'HEAD' ? 280 : 0;
+    const measured = Math.max(sockDelta, Number.isFinite(declaredContentLen) ? declaredContentLen : 0, estHeader);
+    cat.inBytes += measured;
+  };
+
+  const origWrite = res.write.bind(res);
+  const origEnd = res.end.bind(res);
+
+  const countChunk = (chunk: unknown, encoding?: unknown): number => {
+    if (!chunk) return 0;
+    if (typeof chunk === 'string') {
+      return Buffer.byteLength(chunk, (typeof encoding === 'string' ? encoding : 'utf8') as BufferEncoding);
+    }
+    if (Buffer.isBuffer(chunk) || ArrayBuffer.isView(chunk)) {
+      return (chunk as ArrayBufferView).byteLength;
+    }
+    return 0;
+  };
+
+  res.write = function (chunk: any, encoding?: any, cb?: any): boolean {
+    cat.outBytes += countChunk(chunk, encoding);
+    return origWrite(chunk, encoding, cb);
+  } as typeof res.write;
+
+  res.end = function (chunk?: any, encoding?: any, cb?: any): typeof res {
+    cat.outBytes += countChunk(chunk, encoding);
+    recordIncomingBytes();
+    return origEnd(chunk, encoding, cb);
+  } as typeof res.end;
+
+  res.once('close', recordIncomingBytes);
+  res.once('finish', recordIncomingBytes);
   next();
 });
 
@@ -1531,9 +1734,20 @@ app.get('/api/rooms/:roomId/stream/:fileId', async (req, res) => {
     });
 
     // Immediate resource cleanup hook: abort / seek / tab close
+    activeStreamCount += 1;
+    let streamClosed = false;
+    const finishStream = () => {
+      if (streamClosed) return;
+      streamClosed = true;
+      activeStreamCount = Math.max(0, activeStreamCount - 1);
+    };
     req.on('close', () => {
       fileStream.destroy();
+      finishStream();
     });
+    fileStream.once('end', finishStream);
+    fileStream.once('close', finishStream);
+    fileStream.once('error', finishStream);
 
     fileStream.pipe(res);
   } else {
@@ -1545,9 +1759,20 @@ app.get('/api/rooms/:roomId/stream/:fileId', async (req, res) => {
     });
 
     const fileStream = fs.createReadStream(filePath, { highWaterMark: 512 * 1024 });
+    activeStreamCount += 1;
+    let streamClosed = false;
+    const finishStream = () => {
+      if (streamClosed) return;
+      streamClosed = true;
+      activeStreamCount = Math.max(0, activeStreamCount - 1);
+    };
     req.on('close', () => {
       fileStream.destroy();
+      finishStream();
     });
+    fileStream.once('end', finishStream);
+    fileStream.once('close', finishStream);
+    fileStream.once('error', finishStream);
     fileStream.pipe(res);
   }
 });
@@ -1875,12 +2100,165 @@ app.get('/api/global-chat/media/:filename', async (req, res) => {
 });
 
 // -----------------------------------------------------------------------------
-// Lightweight Speedtest Endpoints (Zero disk I/O, zero RAM accumulation)
+// Reliable Server Relay Fallback for Media Exchange (used when P2P checkbox is off)
 // -----------------------------------------------------------------------------
-const SPEEDTEST_CHUNK = Buffer.allocUnsafe(256 * 1024).fill(0x55);
-const SPEEDTEST_MAX_DOWNLOAD = 8 * 1024 * 1024;
-const SPEEDTEST_MAX_UPLOAD = 16 * 1024 * 1024;
+app.post('/api/p2p-relay/upload', (req, res) => {
+  const socketId = (req.headers['x-socket-id'] as string) || '';
+  const appUser = onlineAppUsers.get(socketId);
+  if (!appUser) {
+    res.status(403).json({ error: 'Сначала подключитесь к приложению с никнеймом' });
+    return;
+  }
+  const p2pRoomKey = socketP2PRoom.get(socketId);
+  const p2pRoom = p2pRoomKey ? p2pRooms.get(p2pRoomKey) : undefined;
+  if (!p2pRoom) {
+    res.status(403).json({ error: 'Сначала войдите в комнату обмена (по коду или локальной сети)' });
+    return;
+  }
 
+  p2pRelayUpload.single('file')(req, res, async (err) => {
+    if (err) {
+      if (err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE') {
+        res.status(413).json({ error: 'Файл превышает лимит 50 МБ для серверной отправки' });
+        return;
+      }
+      res.status(400).json({ error: err.message || 'Ошибка загрузки файла' });
+      return;
+    }
+
+    const file = req.file;
+    if (!file) {
+      res.status(400).json({ error: 'Файл не передан' });
+      return;
+    }
+
+    let targetIds: string[] = [];
+    try {
+      const rawTargets = typeof req.body?.targetUserIds === 'string' ? JSON.parse(req.body.targetUserIds) : [];
+      if (Array.isArray(rawTargets)) {
+        targetIds = rawTargets
+          .filter((id): id is string => typeof id === 'string' && id !== socketId && p2pRoom.members.has(id));
+      }
+    } catch {}
+
+    if (targetIds.length === 0) {
+      await fsPromises.unlink(file.path).catch(() => {});
+      res.status(400).json({ error: 'Не выбраны активные получатели в комнате' });
+      return;
+    }
+
+    // FIFO cleanup if relay storage exceeds 150 MB
+    while (relayTotalBytes + file.size > MAX_RELAY_TOTAL_BYTES && relayFilesMap.size > 0) {
+      const oldestKey = relayFilesMap.keys().next().value;
+      if (oldestKey) removeRelayFileEntry(oldestKey);
+    }
+
+    const relayId = path.basename(file.filename, path.extname(file.filename));
+    const originalName = decodeOriginalName(file.originalname) || 'file';
+    const mimeType = file.mimetype || 'application/octet-stream';
+
+    relayFilesMap.set(relayId, {
+      id: relayId,
+      roomKey: p2pRoom.roomKey,
+      filename: file.filename,
+      originalName,
+      mimeType,
+      filePath: file.path,
+      size: file.size,
+      createdAt: Date.now(),
+    });
+    relayTotalBytes += file.size;
+
+    const transferId =
+      typeof req.body?.transferId === 'string' && req.body.transferId.trim()
+        ? req.body.transferId.trim().slice(0, 64)
+        : `relay_${relayId}`;
+    const relayUrl = `/api/p2p-relay/${relayId}`;
+
+    for (const targetId of targetIds) {
+      io.to(targetId).emit('p2p_relay:incoming', {
+        transferId,
+        fromUserId: socketId,
+        fromNickname: appUser.nickname,
+        fileName: originalName,
+        size: file.size,
+        mimeType,
+        relayUrl,
+      });
+    }
+
+    res.json({
+      success: true,
+      relayId,
+      relayUrl,
+      deliveredCount: targetIds.length,
+    });
+  });
+});
+
+app.get('/api/p2p-relay/:relayId', async (req, res) => {
+  const { relayId } = req.params;
+  if (!isValidFileId(relayId)) {
+    res.status(400).send('Invalid file ID');
+    return;
+  }
+  const entry = relayFilesMap.get(relayId);
+  if (!entry) {
+    res.status(404).send('Файл удалён или срок хранения истёк');
+    return;
+  }
+
+  let stat: fs.Stats;
+  try {
+    stat = await fsPromises.stat(entry.filePath);
+  } catch {
+    removeRelayFileEntry(relayId);
+    res.status(404).send('Файл не найден');
+    return;
+  }
+
+  const fileSize = stat.size;
+  const range = req.headers.range;
+  const safeDownloadName = encodeURIComponent(entry.originalName);
+
+  if (range) {
+    const parts = range.replace(/bytes=/, '').split('-');
+    const start = parseInt(parts[0], 10);
+    const rawEnd = parts[1] ? parseInt(parts[1], 10) : fileSize - 1;
+    const end = Math.min(isNaN(rawEnd) ? fileSize - 1 : rawEnd, fileSize - 1);
+    if (isNaN(start) || start >= fileSize || end < start) {
+      res.status(416).set('Content-Range', `bytes */${fileSize}`).send('Requested range not satisfiable');
+      return;
+    }
+    const chunksize = end - start + 1;
+    const fileStream = fs.createReadStream(entry.filePath, { start, end, highWaterMark: 256 * 1024 });
+    res.writeHead(206, {
+      'Content-Range': `bytes ${start}-${end}/${fileSize}`,
+      'Accept-Ranges': 'bytes',
+      'Content-Length': chunksize,
+      'Content-Type': entry.mimeType,
+      'Content-Disposition': `inline; filename*=UTF-8''${safeDownloadName}`,
+      'Cache-Control': 'private, max-age=900, no-transform',
+    });
+    req.on('close', () => fileStream.destroy());
+    fileStream.pipe(res);
+  } else {
+    res.writeHead(200, {
+      'Content-Length': fileSize,
+      'Content-Type': entry.mimeType,
+      'Accept-Ranges': 'bytes',
+      'Content-Disposition': `inline; filename*=UTF-8''${safeDownloadName}`,
+      'Cache-Control': 'private, max-age=900, no-transform',
+    });
+    const fileStream = fs.createReadStream(entry.filePath, { highWaterMark: 256 * 1024 });
+    req.on('close', () => fileStream.destroy());
+    fileStream.pipe(res);
+  }
+});
+
+// -----------------------------------------------------------------------------
+// Health & Detailed Host Server Traffic Telemetry
+// -----------------------------------------------------------------------------
 app.get('/api/health', (_req, res) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
   res.json({ ok: true, serverTime: Date.now() });
@@ -1891,192 +2269,59 @@ app.get('/api/speedtest/ping', (_req, res) => {
   res.json({ ok: true, serverTime: Date.now() });
 });
 
-app.get('/api/speedtest/download', (req, res) => {
-  const rawSize = Number(req.query.size);
-  const totalBytes = Number.isFinite(rawSize)
-    ? Math.min(SPEEDTEST_MAX_DOWNLOAD, Math.max(256 * 1024, Math.floor(rawSize)))
-    : 4 * 1024 * 1024;
+app.get('/api/server/traffic', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
 
-  res.writeHead(200, {
-    'Content-Type': 'application/octet-stream',
-    'Content-Length': totalBytes,
-    'Cache-Control': 'no-store, no-transform',
-    'X-Content-Type-Options': 'nosniff',
-  });
-
-  let remaining = totalBytes;
-  let closed = false;
-
-  const stop = () => {
-    closed = true;
-  };
-  req.on('close', stop);
-  res.on('close', stop);
-
-  const pump = () => {
-    while (!closed && remaining > 0) {
-      const toSend = Math.min(remaining, SPEEDTEST_CHUNK.length);
-      const slice =
-        toSend === SPEEDTEST_CHUNK.length ? SPEEDTEST_CHUNK : SPEEDTEST_CHUNK.subarray(0, toSend);
-      remaining -= toSend;
-      const ok = res.write(slice);
-      if (!ok) {
-        if (!closed && remaining > 0) {
-          res.once('drain', pump);
-        }
-        return;
-      }
-    }
-    if (!closed && remaining <= 0) {
-      res.end();
-    }
-  };
-
-  pump();
-});
-
-app.post('/api/speedtest/upload', (req, res) => {
-  const startedAt = Date.now();
-  let receivedBytes = 0;
-  let aborted = false;
-
-  req.on('data', (chunk: Buffer) => {
-    if (aborted) return;
-    receivedBytes += chunk.length;
-    if (receivedBytes > SPEEDTEST_MAX_UPLOAD) {
-      aborted = true;
-      req.destroy();
-      if (!res.headersSent) {
-        res.status(413).json({ error: 'Слишком большой тестовый пакет' });
-      }
-    }
-  });
-
-  req.on('end', () => {
-    if (aborted || res.headersSent) return;
-    res.setHeader('Cache-Control', 'no-store');
-    res.json({
-      ok: true,
-      receivedBytes,
-      serverElapsedMs: Math.max(1, Date.now() - startedAt),
-    });
-  });
-
-  req.on('error', () => {
-    aborted = true;
-  });
-});
-
-// Upload benchmark with real 1 MB batched FileHandle disk write (mirrors video chunk upload)
-app.post('/api/speedtest/upload-disk', async (req, res) => {
-  const startedAt = Date.now();
-  const benchPath = path.join(STORAGE_BASE_DIR, `_bench_ul_${uuidv4()}.tmp`);
-  const WRITE_BATCH_BYTES = 1024 * 1024;
-  let handle: fsPromises.FileHandle | null = null;
-  let receivedBytes = 0;
-  let writeOffset = 0;
-  let diskWriteMs = 0;
-  let pendingChunks: Buffer[] = [];
-  let pendingBytes = 0;
-
-  try {
-    handle = await fsPromises.open(benchPath, 'w');
-    for await (const rawChunk of req) {
-      const buf = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk);
-      if (buf.length === 0) continue;
-      receivedBytes += buf.length;
-      if (receivedBytes > SPEEDTEST_MAX_UPLOAD) {
-        req.destroy();
-        if (!res.headersSent) {
-          res.status(413).json({ error: 'Слишком большой тестовый пакет' });
-        }
-        return;
-      }
-      pendingChunks.push(buf);
-      pendingBytes += buf.length;
-      if (pendingBytes >= WRITE_BATCH_BYTES) {
-        const combined =
-          pendingChunks.length === 1 ? pendingChunks[0] : Buffer.concat(pendingChunks, pendingBytes);
-        pendingChunks = [];
-        pendingBytes = 0;
-        const w0 = Date.now();
-        await handle.write(combined, 0, combined.length, writeOffset);
-        diskWriteMs += Date.now() - w0;
-        writeOffset += combined.length;
-      }
-    }
-
-    if (pendingBytes > 0) {
-      const tail =
-        pendingChunks.length === 1 ? pendingChunks[0] : Buffer.concat(pendingChunks, pendingBytes);
-      pendingChunks = [];
-      pendingBytes = 0;
-      const w0 = Date.now();
-      await handle.write(tail, 0, tail.length, writeOffset);
-      diskWriteMs += Date.now() - w0;
-      writeOffset += tail.length;
-    }
-
-    await handle.close();
-    handle = null;
-
-    res.setHeader('Cache-Control', 'no-store');
-    res.json({
-      ok: true,
-      receivedBytes,
-      diskWriteMs: Math.max(1, diskWriteMs),
-      serverTotalMs: Math.max(1, Date.now() - startedAt),
-    });
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException | undefined)?.code;
-    const msg = (err as Error | undefined)?.message;
-    if (code !== 'ECONNRESET' && msg !== 'aborted' && !res.headersSent) {
-      res.status(500).json({ error: 'Ошибка дискового теста' });
-    }
-  } finally {
-    if (handle) await handle.close().catch(() => {});
-    await fsPromises.unlink(benchPath).catch(() => {});
+  let videoRoomsBytes = 0;
+  let chatMediaBytes = 0;
+  for (const room of rooms.values()) {
+    videoRoomsBytes += getRoomPlaylistBytes(room);
+    chatMediaBytes += room.chatMediaTotalBytes;
   }
-});
 
-// Pure server disk write & CPU event-loop lag check (4 MB local write)
-app.get('/api/speedtest/host-check', async (_req, res) => {
-  const benchPath = path.join(STORAGE_BASE_DIR, `_bench_host_${uuidv4()}.tmp`);
-  const oneMbBlock = Buffer.allocUnsafe(1024 * 1024).fill(0x42);
-  let handle: fsPromises.FileHandle | null = null;
-
-  try {
-    // 1. Event-loop CPU throttling check (expected ~20ms)
-    const lagStart = Date.now();
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    const eventLoopLagMs = Math.max(0, Date.now() - lagStart - 20);
-
-    // 2. Local disk write throughput (4 MB in 1 MB blocks)
-    const diskStart = Date.now();
-    handle = await fsPromises.open(benchPath, 'w');
-    for (let i = 0; i < 4; i++) {
-      await handle.write(oneMbBlock, 0, oneMbBlock.length, i * oneMbBlock.length);
-    }
-    await handle.close();
-    handle = null;
-    const diskElapsedMs = Math.max(1, Date.now() - diskStart);
-    const diskWriteMBs = Number(((4 * 1000) / diskElapsedMs).toFixed(1));
-    const rssMb = Math.round(process.memoryUsage().rss / (1024 * 1024));
-
-    res.setHeader('Cache-Control', 'no-store');
-    res.json({
-      ok: true,
-      diskWriteMBs,
-      diskElapsedMs,
-      eventLoopLagMs,
-      rssMb,
-    });
-  } catch {
-    res.status(500).json({ error: 'Ошибка проверки диска/CPU сервера' });
-  } finally {
-    if (handle) await handle.close().catch(() => {});
-    await fsPromises.unlink(benchPath).catch(() => {});
+  let globalChatMediaBytes = 0;
+  for (const cRoom of chatRooms.values()) {
+    globalChatMediaBytes += cRoom.mediaTotalBytes;
   }
+
+  const mem = process.memoryUsage();
+  const payload: ServerTrafficStats = {
+    startedAt: TRAFFIC_STARTED_AT,
+    uptimeSeconds: Math.max(0, Math.floor((Date.now() - TRAFFIC_STARTED_AT) / 1000)),
+    totalInBytes: getTotalTrafficIn(),
+    totalOutBytes: getTotalTrafficOut(),
+    currentInBps,
+    currentOutBps,
+    peakInBps,
+    peakOutBps,
+    categories: {
+      videoUpload: { ...trafficCategories.videoUpload },
+      videoStream: { ...trafficCategories.videoStream },
+      chatMedia: { ...trafficCategories.chatMedia },
+      p2pRelay: { ...trafficCategories.p2pRelay },
+      socketIo: { ...trafficCategories.socketIo },
+      apiAndStatic: { ...trafficCategories.apiAndStatic },
+    },
+    resources: {
+      activeVideoRooms: rooms.size,
+      activeChatRooms: chatRooms.size,
+      activeP2PRooms: p2pRooms.size,
+      onlineUsers: onlineAppUsers.size,
+      activeStreams: activeStreamCount,
+      activeUploads: uploadSessions.size,
+      memoryRssMb: Math.round(mem.rss / (1024 * 1024)),
+      heapUsedMb: Math.round(mem.heapUsed / (1024 * 1024)),
+      storage: {
+        videoRoomsBytes,
+        chatMediaBytes,
+        globalChatMediaBytes,
+        p2pRelayBytes: relayTotalBytes,
+        totalBytes: videoRoomsBytes + chatMediaBytes + globalChatMediaBytes + relayTotalBytes,
+      },
+    },
+  };
+
+  res.json(payload);
 });
 
 // -----------------------------------------------------------------------------
@@ -2084,6 +2329,23 @@ app.get('/api/speedtest/host-check', async (_req, res) => {
 // -----------------------------------------------------------------------------
 
 io.on('connection', (socket) => {
+  // Lightweight per-packet Socket.IO / Engine.IO traffic telemetry
+  socket.conn.on('packet', (packet: { data?: unknown }) => {
+    trafficCategories.socketIo.requests += 1;
+    if (typeof packet?.data === 'string') {
+      trafficCategories.socketIo.inBytes += Buffer.byteLength(packet.data);
+    } else if (Buffer.isBuffer(packet?.data) || ArrayBuffer.isView(packet?.data)) {
+      trafficCategories.socketIo.inBytes += (packet.data as ArrayBufferView).byteLength;
+    }
+  });
+  socket.conn.on('packetCreate', (packet: { data?: unknown }) => {
+    if (typeof packet?.data === 'string') {
+      trafficCategories.socketIo.outBytes += Buffer.byteLength(packet.data);
+    } else if (Buffer.isBuffer(packet?.data) || ArrayBuffer.isView(packet?.data)) {
+      trafficCategories.socketIo.outBytes += (packet.data as ArrayBufferView).byteLength;
+    }
+  });
+
   let currentRoomId: string | null = null;
   const forwarded = socket.handshake.headers['x-forwarded-for'];
   const rawSocketIp =
@@ -2262,6 +2524,7 @@ io.on('connection', (socket) => {
     room.members.delete(socket.id);
     if (room.members.size === 0) {
       p2pRooms.delete(prevKey);
+      purgeRelayFilesForRoom(prevKey);
     } else {
       broadcastP2PRoomUsers(prevKey);
     }

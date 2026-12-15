@@ -32,7 +32,7 @@ import { GlobalChatRoom } from './components/GlobalChatRoom.tsx';
 import { GlobalP2PShareRoom } from './components/GlobalP2PShareRoom.tsx';
 import { JoinModal } from './components/JoinModal.tsx';
 import { SiteMechanicsModal } from './components/SiteMechanicsModal.tsx';
-import { SpeedtestModal } from './components/SpeedtestModal.tsx';
+import { ServerTrafficModal } from './components/ServerTrafficModal.tsx';
 import {
   clearAllSessionMediaCaches,
   registerLocalTrackFile,
@@ -70,6 +70,15 @@ import {
   Loader2,
   Server,
 } from 'lucide-react';
+
+const EMPTY_USERS: Record<string, User> = {};
+const EMPTY_PLAYLIST: PlaylistItem[] = [];
+const DEFAULT_PLAYBACK_STATE = {
+  isPlaying: false,
+  currentTime: 0,
+  lastUpdatedServerTime: 0,
+  isSystemPausedForBuffering: false,
+};
 
 export default function App() {
   const [roomId, setRoomId] = useState<string | null>(null);
@@ -175,7 +184,20 @@ export default function App() {
     open: false,
     tab: 'player',
   });
-  const [showSpeedtest, setShowSpeedtest] = useState(false);
+  const [showServerTraffic, setShowServerTraffic] = useState(false);
+  const [p2pEnabled, setP2pEnabled] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('watchparty_p2p_enabled') === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const handleToggleP2P = useCallback((enabled: boolean) => {
+    setP2pEnabled(enabled);
+    try {
+      localStorage.setItem('watchparty_p2p_enabled', enabled ? 'true' : 'false');
+    } catch {}
+  }, []);
 
   const socketRef = useRef<Socket<ServerToClientEvents, ClientToServerEvents> | null>(null);
   const roomIdRef = useRef<string | null>(null);
@@ -361,20 +383,20 @@ export default function App() {
     socketRef,
     isConnected,
     socketId,
-    users: roomState?.users || {},
-    playlist: roomState?.playlist || [],
+    users: roomState?.users ?? EMPTY_USERS,
+    playlist: roomState?.playlist ?? EMPTY_PLAYLIST,
     onTrackCompleted: handleP2PTrackCompleted,
   });
 
-  // Auto-join P2P swarm download for the active P2P track if not yet on disk
+  // Auto-join P2P swarm download ONLY when user explicitly opted in to P2P
   const activePlaylistTrack = roomState?.playlist?.[roomState?.currentTrackIndex ?? 0];
   useEffect(() => {
-    if (!isConnected || !activePlaylistTrack || activePlaylistTrack.sourceMode !== 'p2p') return;
+    if (!p2pEnabled || !isConnected || !activePlaylistTrack || activePlaylistTrack.sourceMode !== 'p2p') return;
     if (localTrackUrls[activePlaylistTrack.id]) return;
     if (p2pDownloads[activePlaylistTrack.id]) return;
     if (autoStartedP2PIdsRef.current.has(activePlaylistTrack.id)) return;
 
-    const hasSeeder = Object.values(roomState?.users || {}).some(
+    const hasSeeder = Object.values(roomState?.users ?? EMPTY_USERS).some(
       (u) => u.id !== socketId && u.p2pSeedTrackIds?.includes(activePlaylistTrack.id)
     );
     if (hasSeeder) {
@@ -382,6 +404,7 @@ export default function App() {
       startP2PDownload(activePlaylistTrack);
     }
   }, [
+    p2pEnabled,
     isConnected,
     activePlaylistTrack,
     localTrackUrls,
@@ -2104,7 +2127,7 @@ export default function App() {
       <div className={activeTab === 'chat' ? (isKeyboardOpen ? 'shrink-0' : 'h-full') : 'hidden'}>
         <ChatPanel
           messages={messages}
-          users={roomState?.users || {}}
+          users={roomState?.users ?? EMPTY_USERS}
           hostId={roomState?.hostId || ''}
           currentUserId={socketId}
           roomId={roomId!}
@@ -2128,17 +2151,19 @@ export default function App() {
 
       <div className={activeTab === 'playlist' ? 'h-full' : 'hidden'}>
         <PlaylistPanel
-          playlist={roomState?.playlist || []}
+          playlist={roomState?.playlist ?? EMPTY_PLAYLIST}
           currentTrackIndex={roomState?.currentTrackIndex || 0}
           isHost={isHost}
           roomId={roomId!}
           hostToken={hostToken}
           socketId={socketId}
-          users={roomState?.users || {}}
+          users={roomState?.users ?? EMPTY_USERS}
           localTrackUrls={localTrackUrls}
           localTrackMismatches={localTrackMismatches}
           localLibraryLabel={localLibraryLabel}
           localLibraryCount={localLibrary.length}
+          p2pEnabled={p2pEnabled}
+          onToggleP2P={handleToggleP2P}
           p2pDownloads={p2pDownloads}
           onRegisterLocalTrack={handleRegisterLocalTrack}
           onRevokeLocalTrack={handleRevokeLocalTrack}
@@ -2167,14 +2192,14 @@ export default function App() {
 
       <div className={activeTab === 'participants' ? 'h-full' : 'hidden'}>
         <ParticipantsPanel
-          users={roomState?.users || {}}
+          users={roomState?.users ?? EMPTY_USERS}
           hostId={roomState?.hostId || ''}
           currentUserId={socketId}
           isHost={isHost}
           roomId={roomId!}
           hostCurrentTime={roomState?.playbackState.currentTime || 0}
           currentTrack={currentTrack}
-          localTracks={(roomState?.playlist || []).filter(
+          localTracks={(roomState?.playlist ?? EMPTY_PLAYLIST).filter(
             (t) => t.sourceMode === 'local' || t.sourceMode === 'p2p'
           )}
           localTrackUrls={localTrackUrls}
@@ -2209,7 +2234,7 @@ export default function App() {
             <p className="text-xs text-neutral-400">
               {activeAppTab === 'chat'
                 ? 'Укажите никнейм, чтобы писать в общий чат'
-                : 'Укажите никнейм, чтобы принимать и отправлять файлы по P2P'}
+                : 'Укажите никнейм, чтобы принимать и отправлять файлы'}
             </p>
           </div>
         </div>
@@ -2278,7 +2303,7 @@ export default function App() {
         onLeaveRoom={handleLeaveRoom}
         onCloseRoom={handleCloseRoom}
         onOpenMechanics={handleOpenMechanics}
-        onOpenSpeedtest={() => setShowSpeedtest(true)}
+        onOpenServerTraffic={() => setShowServerTraffic(true)}
       />
 
       {/* Cold-start server wake-up countdown banner (shown across Video Room loading, Global Chat, and P2P Share) */}
@@ -2373,28 +2398,23 @@ export default function App() {
         >
           <VideoPlayer
             currentTrack={currentTrack}
-            playlist={roomState?.playlist || []}
+            playlist={roomState?.playlist ?? EMPTY_PLAYLIST}
             currentTrackIndex={roomState?.currentTrackIndex || 0}
             isHost={isHost}
             clockOffsetMs={clockOffsetMs}
             localFileUrl={currentTrack ? localTrackUrls[currentTrack.id] : undefined}
             localFileMismatch={currentTrack ? localTrackMismatches[currentTrack.id] : undefined}
+            p2pEnabled={p2pEnabled}
+            onToggleP2P={handleToggleP2P}
             p2pDownload={currentTrack ? p2pDownloads[currentTrack.id] : undefined}
             p2pSeedersCount={
               currentTrack
-                ? Object.values(roomState?.users || {}).filter(
+                ? Object.values(roomState?.users ?? EMPTY_USERS).filter(
                     (u) => u.id !== socketId && Boolean(u.p2pSeedTrackIds?.includes(currentTrack.id))
                   ).length
                 : 0
             }
-            playbackState={
-              roomState?.playbackState || {
-                isPlaying: false,
-                currentTime: 0,
-                lastUpdatedServerTime: Date.now(),
-                isSystemPausedForBuffering: false,
-              }
-            }
+            playbackState={roomState?.playbackState ?? DEFAULT_PLAYBACK_STATE}
             bufferingUsers={bufferingUsers}
             danmakuItems={danmakuItems}
             floatingEmojis={floatingEmojis}
@@ -2403,7 +2423,7 @@ export default function App() {
             videoDrawEnabled={videoDrawEnabled}
             videoDrawColor={videoDrawColor}
             readyCheck={roomState?.readyCheck || null}
-            users={roomState?.users || {}}
+            users={roomState?.users ?? EMPTY_USERS}
             currentUserId={socketId}
             onPlay={handlePlay}
             onPause={handlePause}
@@ -2557,6 +2577,8 @@ export default function App() {
             selfLanGroupHash={selfLanGroupHash}
             networkMode={serverConfig.networkMode}
             isConnected={isConnected}
+            p2pEnabled={p2pEnabled}
+            onToggleP2P={handleToggleP2P}
             p2pRoomSession={p2pRoomSession}
             onCreateCodeRoom={handleCreateP2PCodeRoom}
             onJoinCodeRoom={handleJoinP2PCodeRoom}
@@ -2580,9 +2602,10 @@ export default function App() {
         onClose={() => setMechanicsModal((prev) => ({ ...prev, open: false }))}
       />
 
-      <SpeedtestModal
-        isOpen={showSpeedtest}
-        onClose={() => setShowSpeedtest(false)}
+      <ServerTrafficModal
+        isOpen={showServerTraffic}
+        onClose={() => setShowServerTraffic(false)}
+        activeServerUrl={serverConfig.activeServerUrl}
       />
 
       {/* Hidden inputs for cross-browser local folder / multi-file / single-track binding */}
