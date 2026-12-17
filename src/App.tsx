@@ -20,6 +20,7 @@ import type {
   DrawStrokePacket,
   AppRoomTab,
   AppUserPresence,
+  YouTubeRoomState,
 } from './types/watchparty.ts';
 import { useP2PFileSwarm } from './hooks/useP2PFileSwarm.ts';
 import { useGlobalP2PShare } from './hooks/useGlobalP2PShare.ts';
@@ -28,8 +29,9 @@ import { VideoPlayer } from './components/VideoPlayer.tsx';
 import { ChatPanel } from './components/ChatPanel.tsx';
 import { PlaylistPanel } from './components/PlaylistPanel.tsx';
 import { ParticipantsPanel } from './components/ParticipantsPanel.tsx';
-import { GlobalChatRoom } from './components/GlobalChatRoom.tsx';
-import { GlobalP2PShareRoom } from './components/GlobalP2PShareRoom.tsx';
+import { MessengerRoom } from './components/MessengerRoom.tsx';
+import { BetaRoom } from './components/BetaRoom.tsx';
+import { QrInviteModal } from './components/QrInviteModal.tsx';
 import { JoinModal } from './components/JoinModal.tsx';
 import { SiteMechanicsModal } from './components/SiteMechanicsModal.tsx';
 import { ServerTrafficModal } from './components/ServerTrafficModal.tsx';
@@ -53,9 +55,11 @@ import {
   getSocketServerUrl,
   resolveServerUrl,
   setManualServerUrl,
+  setNetworkConnectionMode,
   fetchBeaconServerUrl,
   normalizeServerUrl,
   isNativeCapacitorApp,
+  type InviteTargetKind,
   type ServerConfigSnapshot,
 } from './utils/serverConfig.ts';
 import {
@@ -98,12 +102,12 @@ export default function App() {
     Socket<ServerToClientEvents, ClientToServerEvents> | null
   >(null);
 
-  // Top-level app tabs (Video Watch default, Global Chat, Global P2P Media Exchange)
+  // Top-level app tabs (Video Watch default, Unified Messenger Chat+Media, Beta Mode)
   const [activeAppTab, setActiveAppTab] = useState<AppRoomTab>('video');
   const activeAppTabRef = useRef<AppRoomTab>('video');
   activeAppTabRef.current = activeAppTab;
 
-  // Global app presence & scoped chat/P2P state
+  // Global app presence & scoped Messenger / YouTube Beta room state
   const [onlineAppUsers, setOnlineAppUsers] = useState<AppUserPresence[]>([]);
   const [selfLanGroupHash, setSelfLanGroupHash] = useState<string>('');
   const [chatRoomSession, setChatRoomSession] = useState<{
@@ -112,21 +116,24 @@ export default function App() {
     isLan: boolean;
   } | null>(null);
   const [chatRoomUsers, setChatRoomUsers] = useState<AppUserPresence[]>([]);
-  const [p2pRoomSession, setP2pRoomSession] = useState<{
-    roomKey: string;
-    code: string | null;
-    isLan: boolean;
-  } | null>(null);
-  const [p2pRoomUsers, setP2pRoomUsers] = useState<AppUserPresence[]>([]);
+  const [ytRoomState, setYtRoomState] = useState<YouTubeRoomState | null>(null);
+  const [isCreatingYtRoom, setIsCreatingYtRoom] = useState(false);
+  const ytCreateTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [qrModal, setQrModal] = useState<{ open: boolean; kind: InviteTargetKind; code: string }>({
+    open: false,
+    kind: 'video',
+    code: '',
+  });
   const [isJoiningLanVideo, setIsJoiningLanVideo] = useState(false);
   const [globalChatMessages, setGlobalChatMessages] = useState<ChatMessage[]>([]);
   const [globalChatUnread, setGlobalChatUnread] = useState<number>(0);
   const seenGlobalChatIdsRef = useRef<Set<string>>(new Set());
   const chatRoomSessionRef = useRef(chatRoomSession);
   chatRoomSessionRef.current = chatRoomSession;
-  const p2pRoomSessionRef = useRef(p2pRoomSession);
-  p2pRoomSessionRef.current = p2pRoomSession;
+  const ytRoomCodeRef = useRef<string | null>(null);
+  ytRoomCodeRef.current = ytRoomState?.code || null;
   const pendingLanVideoJoinRef = useRef(false);
+  const pendingDeepLinkRef = useRef<{ kind: InviteTargetKind; code: string } | null>(null);
 
   // Active tab on mobile/desktop right sidebar (inside Video Watch room)
   const [activeTab, setActiveTab] = useState<'chat' | 'playlist' | 'participants'>('chat');
@@ -224,6 +231,8 @@ export default function App() {
   const [isTablet, setIsTablet] = useState(false);
   const [isTheaterMode, setIsTheaterMode] = useState(false);
   const [clockOffsetMs, setClockOffsetMs] = useState(0);
+  const clockOffsetMsRef = useRef(0);
+  clockOffsetMsRef.current = clockOffsetMs;
   const [isKeyboardOpen, setIsKeyboardOpen] = useState(false);
   const [customViewportHeight, setCustomViewportHeight] = useState<number | null>(null);
   const [portraitVideoPercent, setPortraitVideoPercent] = useState<number>(30);
@@ -539,11 +548,6 @@ export default function App() {
     const unsub = subscribeServerConfig((snap) => setServerConfig(snap));
 
     const params = new URLSearchParams(window.location.search);
-    const roomFromUrl = params.get('room');
-    if (roomFromUrl) {
-      setInitialUrlRoomId(roomFromUrl.trim().toLowerCase());
-    }
-
     const serverFromUrl = params.get('server');
     const cleanServerFromUrl = serverFromUrl ? normalizeServerUrl(serverFromUrl) : '';
     const currentSnap = getServerConfigSnapshot();
@@ -555,6 +559,31 @@ export default function App() {
       setManualServerUrl(cleanServerFromUrl);
     } else if (currentSnap.beaconUrl && currentSnap.mode === 'auto') {
       void fetchBeaconServerUrl(currentSnap.beaconUrl);
+    }
+
+    const chatCodeParam = params.get('chatCode');
+    const ytRoomParam = params.get('ytRoom');
+    const roomFromUrl = params.get('room');
+    const tabParam = params.get('tab');
+
+    if (chatCodeParam && /^\d{4}$/.test(chatCodeParam.trim())) {
+      const code = chatCodeParam.trim();
+      setNetworkConnectionMode('host');
+      setActiveAppTab('chat');
+      pendingDeepLinkRef.current = { kind: 'chat', code };
+    } else if (ytRoomParam && /^\d{4}$/.test(ytRoomParam.trim())) {
+      const code = ytRoomParam.trim();
+      setActiveAppTab('beta');
+      pendingDeepLinkRef.current = { kind: 'beta', code };
+    } else if (roomFromUrl) {
+      const cleanRoom = roomFromUrl.trim().toLowerCase();
+      setInitialUrlRoomId(cleanRoom);
+      setActiveAppTab('video');
+      if (cleanRoom) {
+        pendingDeepLinkRef.current = { kind: 'video', code: cleanRoom };
+      }
+    } else if (tabParam === 'chat' || tabParam === 'beta' || tabParam === 'video') {
+      setActiveAppTab(tabParam);
     }
 
     // Check saved session
@@ -772,7 +801,7 @@ export default function App() {
         });
       }
 
-      // Rejoin active Chat or P2P room after reconnect
+      // Rejoin active Messenger room or YouTube Beta room after reconnect
       if (chatRoomSessionRef.current) {
         if (chatRoomSessionRef.current.isLan) {
           socket.emit('chat_room:join_lan');
@@ -780,12 +809,8 @@ export default function App() {
           socket.emit('chat_room:join', { code: chatRoomSessionRef.current.code });
         }
       }
-      if (p2pRoomSessionRef.current) {
-        if (p2pRoomSessionRef.current.isLan) {
-          socket.emit('p2p_room:join_lan');
-        } else if (p2pRoomSessionRef.current.code) {
-          socket.emit('p2p_room:join', { code: p2pRoomSessionRef.current.code });
-        }
+      if (ytRoomCodeRef.current) {
+        socket.emit('yt_room:join', { code: ytRoomCodeRef.current });
       }
 
       // Calibrate clock offset against server time (3 quick probes + periodic refresh)
@@ -851,18 +876,101 @@ export default function App() {
       setChatRoomUsers(users || []);
     });
 
-    socket.on('p2p_room:joined', ({ roomKey, code, isLan, users }) => {
-      setP2pRoomSession({ roomKey, code, isLan });
-      setP2pRoomUsers(users || []);
+    // Beta YouTube Watch Together room listeners
+    socket.on('yt_room:joined', ({ state }) => {
+      if (ytCreateTimerRef.current) {
+        clearTimeout(ytCreateTimerRef.current);
+        ytCreateTimerRef.current = null;
+      }
+      setIsCreatingYtRoom(false);
+      setYtRoomState(state);
     });
 
-    socket.on('p2p_room:left', () => {
-      setP2pRoomSession(null);
-      setP2pRoomUsers([]);
+    socket.on('yt_room:left', () => {
+      if (ytCreateTimerRef.current) {
+        clearTimeout(ytCreateTimerRef.current);
+        ytCreateTimerRef.current = null;
+      }
+      setIsCreatingYtRoom(false);
+      setYtRoomState(null);
     });
 
-    socket.on('p2p_room:users_updated', ({ users }) => {
-      setP2pRoomUsers(users || []);
+    socket.on('yt_room:users_updated', ({ users }) => {
+      setYtRoomState((prev) => (prev ? { ...prev, users: users || [] } : prev));
+    });
+
+    socket.on('yt_room:playlist_updated', ({ playlist, currentTrackIndex }) => {
+      setYtRoomState((prev) => (prev ? { ...prev, playlist, currentTrackIndex } : prev));
+    });
+
+    socket.on('yt_room:sync_play', ({ currentTime, serverTimestamp }) => {
+      setYtRoomState((prev) =>
+        prev
+          ? {
+              ...prev,
+              playbackState: {
+                isPlaying: true,
+                currentTime,
+                lastUpdatedServerTime: serverTimestamp,
+              },
+            }
+          : prev
+      );
+    });
+
+    socket.on('yt_room:sync_pause', ({ currentTime }) => {
+      setYtRoomState((prev) =>
+        prev
+          ? {
+              ...prev,
+              playbackState: {
+                ...prev.playbackState,
+                isPlaying: false,
+                currentTime,
+                lastUpdatedServerTime: Date.now(),
+              },
+            }
+          : prev
+      );
+    });
+
+    socket.on('yt_room:sync_seek', ({ targetTime, serverTimestamp }) => {
+      setYtRoomState((prev) =>
+        prev
+          ? {
+              ...prev,
+              playbackState: {
+                ...prev.playbackState,
+                currentTime: targetTime,
+                lastUpdatedServerTime: serverTimestamp,
+              },
+            }
+          : prev
+      );
+    });
+
+    socket.on('yt_room:chat_message', (message: ChatMessage) => {
+      setYtRoomState((prev) => {
+        if (!prev) return prev;
+        if (prev.messages.some((m) => m.id === message.id)) return prev;
+        return {
+          ...prev,
+          messages: [...prev.messages, message].slice(-100),
+        };
+      });
+      if (
+        chatSoundEnabledRef.current &&
+        message.type !== 'system' &&
+        message.userId !== socket.id
+      ) {
+        playChatNotificationSound();
+      }
+    });
+
+    socket.on('yt_room:chat_deleted', ({ messageId }) => {
+      setYtRoomState((prev) =>
+        prev ? { ...prev, messages: prev.messages.filter((m) => m.id !== messageId) } : prev
+      );
     });
 
     socket.on('global_chat:message', (message: ChatMessage) => {
@@ -1326,6 +1434,11 @@ export default function App() {
 
     // Server error notification
     socket.on('error:notification', ({ message }) => {
+      if (ytCreateTimerRef.current) {
+        clearTimeout(ytCreateTimerRef.current);
+        ytCreateTimerRef.current = null;
+      }
+      setIsCreatingYtRoom(false);
       if (message) showAppNotice(message, 'error');
     });
 
@@ -1336,6 +1449,11 @@ export default function App() {
     });
 
     return () => {
+      if (ytCreateTimerRef.current) {
+        clearTimeout(ytCreateTimerRef.current);
+        ytCreateTimerRef.current = null;
+      }
+      setIsCreatingYtRoom(false);
       pingTimeouts.forEach(clearTimeout);
       if (pingInterval) clearInterval(pingInterval);
       Object.values(typingTimers).forEach(clearTimeout);
@@ -1408,7 +1526,37 @@ export default function App() {
     }
   };
 
-  // Auto-enter LAN Chat / LAN P2P without code when in LAN mode; exit LAN session if switched back to Host mode
+  // Execute QR / URL deep-link auto-join once connected with nickname
+  useEffect(() => {
+    const pending = pendingDeepLinkRef.current;
+    const sock = socketRef.current;
+    if (!pending || !isConnected || !hasNickname || !sock?.connected) return;
+
+    if (pending.kind === 'chat') {
+      if (serverConfig.networkMode !== 'host') {
+        setNetworkConnectionMode('host');
+        return;
+      }
+      pendingDeepLinkRef.current = null;
+      setActiveAppTab('chat');
+      sock.emit('chat_room:join', { code: pending.code });
+    } else if (pending.kind === 'beta') {
+      pendingDeepLinkRef.current = null;
+      setActiveAppTab('beta');
+      sock.emit('yt_room:join', { code: pending.code });
+    } else if (pending.kind === 'video') {
+      pendingDeepLinkRef.current = null;
+      setActiveAppTab('video');
+      setRoomId(pending.code);
+      sock.emit('room:join', {
+        roomId: pending.code,
+        nickname: nicknameRef.current,
+        hostToken: hostTokenRef.current || undefined,
+      });
+    }
+  }, [isConnected, hasNickname, serverConfig.networkMode]);
+
+  // Auto-enter LAN Messenger without code when in LAN mode; exit LAN session if switched back to Host mode
   useEffect(() => {
     const sock = socketRef.current;
     if (!isConnected || !sock) return;
@@ -1417,23 +1565,16 @@ export default function App() {
       if (activeAppTab === 'chat' && (!chatRoomSession || !chatRoomSession.isLan)) {
         sock.emit('chat_room:join_lan');
       }
-      if (activeAppTab === 'p2p' && (!p2pRoomSession || !p2pRoomSession.isLan)) {
-        sock.emit('p2p_room:join_lan');
-      }
-    } else {
-      if (chatRoomSession?.isLan) {
-        sock.emit('chat_room:leave');
-      }
-      if (p2pRoomSession?.isLan) {
-        sock.emit('p2p_room:leave');
-      }
+    } else if (chatRoomSession?.isLan) {
+      sock.emit('chat_room:leave');
     }
-  }, [isConnected, serverConfig.networkMode, activeAppTab, chatRoomSession, p2pRoomSession]);
+  }, [isConnected, serverConfig.networkMode, activeAppTab, chatRoomSession]);
 
   // Join room flow (4-digit code or invite URL)
   const handleJoinRoom = (rId: string, nick: string) => {
     setAppNotice(null);
     pendingLanVideoJoinRef.current = false;
+    pendingDeepLinkRef.current = null;
     setIsJoiningLanVideo(false);
     setNickname(nick);
     setRoomId(rId);
@@ -1481,16 +1622,139 @@ export default function App() {
     socketRef.current?.emit('chat_room:leave');
   }, []);
 
-  const handleCreateP2PCodeRoom = useCallback(() => {
-    socketRef.current?.emit('p2p_room:create');
+  // YouTube Beta room handlers
+  const handleCreateYtRoom = useCallback(() => {
+    const sock = socketRef.current;
+    if (!sock?.connected) {
+      showAppNotice('Нет подключения к серверу. Подождите пару секунд.', 'error');
+      return;
+    }
+    setIsCreatingYtRoom(true);
+    if (ytCreateTimerRef.current) clearTimeout(ytCreateTimerRef.current);
+    ytCreateTimerRef.current = setTimeout(() => {
+      ytCreateTimerRef.current = null;
+      setIsCreatingYtRoom(false);
+      showAppNotice(
+        'Сервер не ответил на создание YouTube-комнаты. Проверьте выбранный сервер в настройках или обновите хост.',
+        'error'
+      );
+    }, 5000);
+    sock.emit('yt_room:create');
+  }, [showAppNotice]);
+
+  const handleJoinYtRoom = useCallback(
+    (code: string) => {
+      const sock = socketRef.current;
+      if (!sock?.connected) {
+        showAppNotice('Нет подключения к серверу. Подождите пару секунд.', 'error');
+        return;
+      }
+      setIsCreatingYtRoom(true);
+      if (ytCreateTimerRef.current) clearTimeout(ytCreateTimerRef.current);
+      ytCreateTimerRef.current = setTimeout(() => {
+        ytCreateTimerRef.current = null;
+        setIsCreatingYtRoom(false);
+        showAppNotice(
+          'Сервер не ответил на вход в YouTube-комнату. Проверьте выбранный сервер в настройках или обновите хост.',
+          'error'
+        );
+      }, 5000);
+      sock.emit('yt_room:join', { code });
+    },
+    [showAppNotice]
+  );
+
+  const handleLeaveYtRoom = useCallback(() => {
+    if (ytCreateTimerRef.current) {
+      clearTimeout(ytCreateTimerRef.current);
+      ytCreateTimerRef.current = null;
+    }
+    setIsCreatingYtRoom(false);
+    socketRef.current?.emit('yt_room:leave');
+    setYtRoomState(null);
   }, []);
 
-  const handleJoinP2PCodeRoom = useCallback((code: string) => {
-    socketRef.current?.emit('p2p_room:join', { code });
+  const handleAddYtTrack = useCallback(
+    (videoId: string, title?: string, author?: string, playNow?: boolean) => {
+      socketRef.current?.emit('yt_room:add_track', { videoId, title, author, playNow });
+    },
+    []
+  );
+
+  const handleChangeYtTrack = useCallback((trackIndex: number) => {
+    socketRef.current?.emit('yt_room:change_track', { trackIndex });
   }, []);
 
-  const handleLeaveP2PRoom = useCallback(() => {
-    socketRef.current?.emit('p2p_room:leave');
+  const handleDeleteYtTrack = useCallback((trackId: string) => {
+    socketRef.current?.emit('yt_room:delete_track', { trackId });
+  }, []);
+
+  const handleYtPlay = useCallback((currentTime: number) => {
+    const serverNow = Date.now() + clockOffsetMsRef.current;
+    setYtRoomState((prev) =>
+      prev
+        ? {
+            ...prev,
+            playbackState: {
+              isPlaying: true,
+              currentTime,
+              lastUpdatedServerTime: serverNow,
+            },
+          }
+        : prev
+    );
+    socketRef.current?.emit('yt_room:play', { currentTime });
+  }, []);
+
+  const handleYtPause = useCallback((currentTime: number) => {
+    const serverNow = Date.now() + clockOffsetMsRef.current;
+    setYtRoomState((prev) =>
+      prev
+        ? {
+            ...prev,
+            playbackState: {
+              ...prev.playbackState,
+              isPlaying: false,
+              currentTime,
+              lastUpdatedServerTime: serverNow,
+            },
+          }
+        : prev
+    );
+    socketRef.current?.emit('yt_room:pause', { currentTime });
+  }, []);
+
+  const handleYtSeek = useCallback((targetTime: number) => {
+    const serverNow = Date.now() + clockOffsetMsRef.current;
+    setYtRoomState((prev) =>
+      prev
+        ? {
+            ...prev,
+            playbackState: {
+              ...prev.playbackState,
+              currentTime: targetTime,
+              lastUpdatedServerTime: serverNow,
+            },
+          }
+        : prev
+    );
+    socketRef.current?.emit('yt_room:seek', { targetTime });
+  }, []);
+
+  const handleYtSendChat = useCallback(
+    (text: string, replyTo?: ChatReplyRef, stickerId?: string) => {
+      socketRef.current?.emit('yt_room:chat_send', { text, replyTo, stickerId });
+    },
+    []
+  );
+
+  const handleYtDeleteChat = useCallback((messageId: string) => {
+    socketRef.current?.emit('yt_room:chat_delete', { messageId });
+  }, []);
+
+  const handleOpenQrInvite = useCallback((kind: InviteTargetKind, code: string) => {
+    if (!code) return;
+    setQrModal({ open: true, kind, code });
   }, []);
 
   // Leave video room flow (keeps global socket alive for Chat & P2P Media Exchange)
@@ -2239,8 +2503,8 @@ export default function App() {
             <h2 className="text-sm font-semibold text-white">Представьтесь</h2>
             <p className="text-xs text-neutral-400">
               {activeAppTab === 'chat'
-                ? 'Укажите никнейм, чтобы писать в общий чат'
-                : 'Укажите никнейм, чтобы принимать и отправлять файлы'}
+                ? 'Укажите никнейм, чтобы войти в чат и обмениваться файлами'
+                : 'Укажите никнейм для совместного просмотра YouTube'}
             </p>
           </div>
         </div>
@@ -2278,6 +2542,8 @@ export default function App() {
         globalChatUnread={globalChatUnread}
         pendingP2PIncomingCount={globalP2PPendingCount}
         globalOnlineCount={onlineAppUsers.length}
+        ytRoomUserCount={ytRoomState?.users.length || 0}
+        onOpenQrInvite={handleOpenQrInvite}
         isHost={isHost}
         nickname={nickname}
         userCount={userCount}
@@ -2552,16 +2818,18 @@ export default function App() {
         </main>
       )}
 
-      {/* 4. Global App Chat Room */}
+      {/* 4. Unified Messenger Room (Chat + Media + Any File Transfers) */}
       {activeAppTab === 'chat' &&
         (hasNickname ? (
-          <GlobalChatRoom
+          <MessengerRoom
             messages={globalChatMessages}
             onlineUsers={chatRoomUsers}
             currentUserId={socketId}
             selfLanGroupHash={selfLanGroupHash}
             networkMode={serverConfig.networkMode}
             isConnected={isConnected}
+            p2pEnabled={p2pEnabled}
+            onToggleP2P={handleToggleP2P}
             chatRoomSession={chatRoomSession}
             onCreateCodeRoom={handleCreateChatCodeRoom}
             onJoinCodeRoom={handleJoinChatCodeRoom}
@@ -2569,26 +2837,6 @@ export default function App() {
             onSendMessage={handleSendGlobalMessage}
             onDeleteMessage={handleDeleteGlobalMessage}
             onLocalMediaMessageSent={handleLocalGlobalMediaSent}
-          />
-        ) : (
-          InlineNicknameCard
-        ))}
-
-      {/* 5. Global P2P Media Exchange Room */}
-      {activeAppTab === 'p2p' &&
-        (hasNickname ? (
-          <GlobalP2PShareRoom
-            onlineUsers={p2pRoomUsers}
-            currentUserId={socketId}
-            selfLanGroupHash={selfLanGroupHash}
-            networkMode={serverConfig.networkMode}
-            isConnected={isConnected}
-            p2pEnabled={p2pEnabled}
-            onToggleP2P={handleToggleP2P}
-            p2pRoomSession={p2pRoomSession}
-            onCreateCodeRoom={handleCreateP2PCodeRoom}
-            onJoinCodeRoom={handleJoinP2PCodeRoom}
-            onLeaveP2PRoom={handleLeaveP2PRoom}
             outgoingTransfers={globalP2POutgoing}
             incomingTransfers={globalP2PIncoming}
             onSendFiles={sendGlobalP2PFiles}
@@ -2597,10 +2845,46 @@ export default function App() {
             onCancelOutgoing={cancelGlobalP2POutgoing}
             onDismissIncoming={dismissGlobalP2PIncoming}
             onDismissOutgoing={dismissGlobalP2POutgoing}
+            onOpenQrInvite={(code) => handleOpenQrInvite('chat', code)}
           />
         ) : (
           InlineNicknameCard
         ))}
+
+      {/* 5. Beta Mode: YouTube Watch Together */}
+      {activeAppTab === 'beta' &&
+        (hasNickname ? (
+          <BetaRoom
+            ytRoomState={ytRoomState}
+            currentUserId={socketId}
+            selfLanGroupHash={selfLanGroupHash}
+            isConnected={isConnected}
+            clockOffsetMs={clockOffsetMs}
+            isLanModeActive={serverConfig.networkMode === 'lan'}
+            isCreatingRoom={isCreatingYtRoom}
+            onCreateRoom={handleCreateYtRoom}
+            onJoinRoom={handleJoinYtRoom}
+            onLeaveRoom={handleLeaveYtRoom}
+            onAddTrack={handleAddYtTrack}
+            onChangeTrack={handleChangeYtTrack}
+            onDeleteTrack={handleDeleteYtTrack}
+            onPlay={handleYtPlay}
+            onPause={handleYtPause}
+            onSeek={handleYtSeek}
+            onSendChat={handleYtSendChat}
+            onDeleteChat={handleYtDeleteChat}
+            onOpenQrInvite={(code) => handleOpenQrInvite('beta', code)}
+          />
+        ) : (
+          InlineNicknameCard
+        ))}
+
+      <QrInviteModal
+        isOpen={qrModal.open}
+        kind={qrModal.kind}
+        code={qrModal.code}
+        onClose={() => setQrModal((prev) => ({ ...prev, open: false }))}
+      />
 
       <SiteMechanicsModal
         isOpen={mechanicsModal.open}

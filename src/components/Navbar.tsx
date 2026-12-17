@@ -25,15 +25,20 @@ import {
   Server,
   ChevronDown,
   Film,
-  Share2,
   Wifi,
+  QrCode,
 } from 'lucide-react';
 import { copyToClipboard } from '../utils/format.ts';
 import { APP_VERSION, CHANGELOG } from '../utils/changelog.ts';
 import { UI_THEMES, type UiThemeId } from '../utils/themes.ts';
 import type { MechanicsTabId } from '../utils/mechanics.ts';
 import type { AppRoomTab, VoiceMode } from '../types/watchparty.ts';
-import { buildRoomInviteUrl, type ServerConfigSnapshot } from '../utils/serverConfig.ts';
+import {
+  buildRoomInviteUrl,
+  isDesktopQrSupported,
+  type InviteTargetKind,
+  type ServerConfigSnapshot,
+} from '../utils/serverConfig.ts';
 import { ServerConfigPanel } from './ServerConfigPanel.tsx';
 
 interface NavbarProps {
@@ -43,6 +48,8 @@ interface NavbarProps {
   globalChatUnread?: number;
   pendingP2PIncomingCount?: number;
   globalOnlineCount?: number;
+  ytRoomUserCount?: number;
+  onOpenQrInvite?: (kind: InviteTargetKind, code: string) => void;
   isHost: boolean;
   nickname: string;
   userCount: number;
@@ -89,6 +96,8 @@ export const Navbar: React.FC<NavbarProps> = ({
   globalChatUnread = 0,
   pendingP2PIncomingCount = 0,
   globalOnlineCount = 0,
+  ytRoomUserCount = 0,
+  onOpenQrInvite,
   isHost,
   nickname,
   userCount,
@@ -199,6 +208,9 @@ export const Navbar: React.FC<NavbarProps> = ({
   const videoPriorityPart = 100 - voicePriorityRatio;
   const voicePriorityPart = voicePriorityRatio;
 
+  const combinedMessengerBadge = globalChatUnread + pendingP2PIncomingCount;
+  const canShowDesktopQr = isDesktopQrSupported();
+
   const appTabsNav = (
     <nav
       aria-label="Основные разделы"
@@ -227,30 +239,28 @@ export const Navbar: React.FC<NavbarProps> = ({
         }`}
       >
         <MessageSquare className={`w-3.5 h-3.5 shrink-0 ${activeAppTab === 'chat' ? 'text-rose-400' : ''}`} />
-        <span>Чат</span>
-        {globalChatUnread > 0 && activeAppTab !== 'chat' && (
+        <span>Чат и медиа</span>
+        {combinedMessengerBadge > 0 && activeAppTab !== 'chat' && (
           <span className="px-1.5 py-0.2 rounded-full bg-rose-600 text-white text-[10px] font-bold tabular-nums">
-            {globalChatUnread > 99 ? '99+' : globalChatUnread}
+            {combinedMessengerBadge > 99 ? '99+' : combinedMessengerBadge}
           </span>
         )}
       </button>
 
       <button
         type="button"
-        onClick={() => onSelectAppTab('p2p')}
+        onClick={() => onSelectAppTab('beta')}
         className={`min-h-[34px] px-2.5 sm:px-3 py-1 rounded-lg text-[11px] sm:text-xs font-semibold transition cursor-pointer flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
-          activeAppTab === 'p2p'
+          activeAppTab === 'beta'
             ? 'bg-neutral-800 text-white shadow'
             : 'text-neutral-400 hover:text-white'
         }`}
       >
-        <Share2 className={`w-3.5 h-3.5 shrink-0 ${activeAppTab === 'p2p' ? 'text-rose-400' : ''}`} />
-        <span>Обмен медиа</span>
-        {pendingP2PIncomingCount > 0 && activeAppTab !== 'p2p' && (
-          <span className="px-1.5 py-0.2 rounded-full bg-emerald-600 text-white text-[10px] font-bold tabular-nums animate-pulse">
-            {pendingP2PIncomingCount}
-          </span>
-        )}
+        <Sparkles className={`w-3.5 h-3.5 shrink-0 ${activeAppTab === 'beta' ? 'text-amber-400' : ''}`} />
+        <span>Бета режим</span>
+        <span className="px-1 py-0.2 rounded border border-amber-500/35 bg-amber-500/15 text-[9px] font-bold tracking-wider text-amber-300">
+          BETA
+        </span>
       </button>
     </nav>
   );
@@ -381,6 +391,16 @@ export const Navbar: React.FC<NavbarProps> = ({
                   >
                     {copied ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
                   </button>
+                  {canShowDesktopQr && onOpenQrInvite && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenQrInvite('video', roomId)}
+                      className="p-1 rounded-full hover:bg-neutral-800 text-neutral-300 hover:text-white transition cursor-pointer"
+                      title="Показать QR-код для входа с телефона"
+                    >
+                      <QrCode className="w-3.5 h-3.5 text-rose-400" />
+                    </button>
+                  )}
                 </div>
               )}
 
@@ -415,7 +435,11 @@ export const Navbar: React.FC<NavbarProps> = ({
           >
             <Users className="w-3.5 h-3.5 text-emerald-400" />
             <span className="font-mono tabular-nums text-white text-[11px]">
-              {roomId && activeAppTab === 'video' ? userCount : globalOnlineCount || userCount}
+              {roomId && activeAppTab === 'video'
+                ? userCount
+                : activeAppTab === 'beta' && ytRoomUserCount > 0
+                ? ytRoomUserCount
+                : globalOnlineCount || userCount}
             </span>
           </div>
 

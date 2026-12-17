@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import express from 'express';
 import http from 'http';
 import { Server as SocketIOServer } from 'socket.io';
@@ -5,9 +6,11 @@ import path from 'path';
 import fs from 'fs';
 import fsPromises from 'fs/promises';
 import multer from 'multer';
+import cookieParser from 'cookie-parser';
 import { v4 as uuidv4 } from 'uuid';
 import { fileURLToPath } from 'url';
 import crypto from 'crypto';
+import { registerYouTubeAuthAndBrowseRoutes } from './server/youtubeAuth.ts';
 import type {
   AppRoomTab,
   AppUserPresence,
@@ -21,6 +24,9 @@ import type {
   ServerToClientEvents,
   ServerTrafficStats,
   TrafficCategoryStats,
+  YouTubePlaybackState,
+  YouTubeRoomState,
+  YouTubeTrack,
 } from './src/types/watchparty.ts';
 import {
   STICKER_PACKS,
@@ -895,7 +901,14 @@ const io = new SocketIOServer<ClientToServerEvents, ServerToClientEvents>(server
 
 // Enable CORS for Android APK (Capacitor WebView) and external mirror origins
 app.use((req, res, next) => {
-  res.setHeader('Access-Control-Allow-Origin', '*');
+  const origin = req.headers.origin;
+  if (origin) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Credentials', 'true');
+  } else {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+  }
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS, HEAD');
   res.setHeader(
     'Access-Control-Allow-Headers',
@@ -980,6 +993,8 @@ app.use((req, res, next) => {
 });
 
 app.use(express.json());
+app.use(cookieParser());
+registerYouTubeAuthAndBrowseRoutes(app);
 
 // Track rooms per creator IP (FIFO limit: max 10 rooms per IP)
 const ipToRooms = new Map<string, string[]>();
@@ -1998,11 +2013,28 @@ interface ServerP2PRoom {
   members: Set<string>;
 }
 
+interface ServerYouTubeRoom {
+  code: string;
+  members: Set<string>;
+  playlist: YouTubeTrack[];
+  currentTrackIndex: number;
+  playbackState: YouTubePlaybackState;
+  messages: ChatMessage[];
+  emptyTimer: NodeJS.Timeout | null;
+}
+
+const SAFE_YT_ID_RE = /^[a-zA-Z0-9_-]{11}$/;
+const MAX_YT_PLAYLIST = 50;
+const MAX_YT_MESSAGES = 100;
+const YT_ROOM_EMPTY_TTL_MS = 5 * 60 * 1000;
+
 const onlineAppUsers = new Map<string, AppUserPresence>();
 const chatRooms = new Map<string, ServerChatRoom>();
 const socketChatRoom = new Map<string, string>(); // socketId -> chatRoomKey
 const p2pRooms = new Map<string, ServerP2PRoom>();
 const socketP2PRoom = new Map<string, string>(); // socketId -> p2pRoomKey
+const ytRooms = new Map<string, ServerYouTubeRoom>();
+const socketYtRoom = new Map<string, string>(); // socketId -> ytCode
 
 function getOrCreateChatRoom(roomKey: string, code: string | null, isLan: boolean): ServerChatRoom {
   let room = chatRooms.get(roomKey);
@@ -2037,6 +2069,18 @@ function purgeChatRoom(roomKey: string) {
   chatRooms.delete(roomKey);
 }
 
+function purgeYtRoom(code: string) {
+  const room = ytRooms.get(code);
+  if (!room) return;
+  if (room.emptyTimer) {
+    clearTimeout(room.emptyTimer);
+    room.emptyTimer = null;
+  }
+  room.playlist = [];
+  room.messages = [];
+  ytRooms.delete(code);
+}
+
 function getMembersPresence(memberIds: Set<string>): AppUserPresence[] {
   const list: AppUserPresence[] = [];
   for (const id of memberIds) {
@@ -2044,6 +2088,17 @@ function getMembersPresence(memberIds: Set<string>): AppUserPresence[] {
     if (u) list.push(u);
   }
   return list;
+}
+
+function getYouTubePublicState(room: ServerYouTubeRoom): YouTubeRoomState {
+  return {
+    code: room.code,
+    users: getMembersPresence(room.members),
+    playlist: room.playlist,
+    currentTrackIndex: room.currentTrackIndex,
+    playbackState: room.playbackState,
+    messages: room.messages,
+  };
 }
 
 function broadcastChatRoomUsers(roomKey: string) {
@@ -2058,6 +2113,14 @@ function broadcastP2PRoomUsers(roomKey: string) {
   const room = p2pRooms.get(roomKey);
   if (!room) return;
   io.to(`p2p:${roomKey}`).emit('p2p_room:users_updated', {
+    users: getMembersPresence(room.members),
+  });
+}
+
+function broadcastYtRoomUsers(code: string) {
+  const room = ytRooms.get(code);
+  if (!room) return;
+  io.to(`yt:${code}`).emit('yt_room:users_updated', {
     users: getMembersPresence(room.members),
   });
 }
@@ -2695,56 +2758,6 @@ io.on('connection', (socket) => {
     }
   };
 
-  const leaveChatRoom = () => {
-    const prevKey = socketChatRoom.get(socket.id);
-    if (!prevKey) return;
-    socketChatRoom.delete(socket.id);
-    socket.leave(`chat:${prevKey}`);
-    const room = chatRooms.get(prevKey);
-    if (!room) return;
-    room.members.delete(socket.id);
-    if (room.members.size === 0) {
-      if (room.messages.length === 0 && room.mediaFiles.length === 0) {
-        purgeChatRoom(prevKey);
-      } else if (!room.emptyTimer) {
-        room.emptyTimer = setTimeout(() => {
-          const latest = chatRooms.get(prevKey);
-          if (latest && latest.members.size === 0) {
-            purgeChatRoom(prevKey);
-          }
-        }, CHAT_ROOM_EMPTY_TTL_MS);
-      }
-    } else {
-      broadcastChatRoomUsers(prevKey);
-    }
-  };
-
-  const joinChatRoom = (roomKey: string, code: string | null, isLan: boolean) => {
-    if (!onlineAppUsers.has(socket.id)) return;
-    const prevKey = socketChatRoom.get(socket.id);
-    if (prevKey && prevKey !== roomKey) {
-      leaveChatRoom();
-    }
-    const room = getOrCreateChatRoom(roomKey, code, isLan);
-    if (room.emptyTimer) {
-      clearTimeout(room.emptyTimer);
-      room.emptyTimer = null;
-    }
-    room.members.add(socket.id);
-    socketChatRoom.set(socket.id, roomKey);
-    socket.join(`chat:${roomKey}`);
-
-    const users = getMembersPresence(room.members);
-    socket.emit('chat_room:joined', {
-      roomKey,
-      code: room.code,
-      isLan: room.isLan,
-      history: room.messages,
-      users,
-    });
-    broadcastChatRoomUsers(roomKey);
-  };
-
   const leaveP2PRoom = () => {
     const prevKey = socketP2PRoom.get(socket.id);
     if (!prevKey) return;
@@ -2786,12 +2799,128 @@ io.on('connection', (socket) => {
     broadcastP2PRoomUsers(roomKey);
   };
 
-  // Register global app presence (allows LAN radar, scoped Chat, and scoped P2P Media Exchange)
+  const leaveChatRoom = () => {
+    const prevKey = socketChatRoom.get(socket.id);
+    if (prevKey) {
+      socketChatRoom.delete(socket.id);
+      socket.leave(`chat:${prevKey}`);
+      const room = chatRooms.get(prevKey);
+      if (room) {
+        room.members.delete(socket.id);
+        if (room.members.size === 0) {
+          if (room.messages.length === 0 && room.mediaFiles.length === 0) {
+            purgeChatRoom(prevKey);
+          } else if (!room.emptyTimer) {
+            room.emptyTimer = setTimeout(() => {
+              const latest = chatRooms.get(prevKey);
+              if (latest && latest.members.size === 0) {
+                purgeChatRoom(prevKey);
+              }
+            }, CHAT_ROOM_EMPTY_TTL_MS);
+          }
+        } else {
+          broadcastChatRoomUsers(prevKey);
+        }
+      }
+    }
+    // Keep unified Chat+Media membership synced
+    leaveP2PRoom();
+  };
+
+  const joinChatRoom = (roomKey: string, code: string | null, isLan: boolean) => {
+    if (!onlineAppUsers.has(socket.id)) return;
+    const prevKey = socketChatRoom.get(socket.id);
+    if (prevKey && prevKey !== roomKey) {
+      leaveChatRoom();
+    }
+    const room = getOrCreateChatRoom(roomKey, code, isLan);
+    if (room.emptyTimer) {
+      clearTimeout(room.emptyTimer);
+      room.emptyTimer = null;
+    }
+    room.members.add(socket.id);
+    socketChatRoom.set(socket.id, roomKey);
+    socket.join(`chat:${roomKey}`);
+
+    // Enroll automatically in unified P2P/Relay room under the exact same roomKey
+    joinP2PRoom(roomKey, code, isLan);
+
+    const users = getMembersPresence(room.members);
+    socket.emit('chat_room:joined', {
+      roomKey,
+      code: room.code,
+      isLan: room.isLan,
+      history: room.messages,
+      users,
+    });
+    broadcastChatRoomUsers(roomKey);
+  };
+
+  const leaveYtRoom = () => {
+    const prevCode = socketYtRoom.get(socket.id);
+    if (!prevCode) return;
+    socketYtRoom.delete(socket.id);
+    socket.leave(`yt:${prevCode}`);
+    const room = ytRooms.get(prevCode);
+    if (!room) return;
+    room.members.delete(socket.id);
+    if (room.members.size === 0) {
+      if (room.playlist.length === 0 && room.messages.length === 0) {
+        purgeYtRoom(prevCode);
+      } else if (!room.emptyTimer) {
+        room.emptyTimer = setTimeout(() => {
+          const latest = ytRooms.get(prevCode);
+          if (latest && latest.members.size === 0) {
+            purgeYtRoom(prevCode);
+          }
+        }, YT_ROOM_EMPTY_TTL_MS);
+      }
+    } else {
+      broadcastYtRoomUsers(prevCode);
+    }
+  };
+
+  const joinYtRoom = (code: string) => {
+    if (!onlineAppUsers.has(socket.id)) return;
+    const prevCode = socketYtRoom.get(socket.id);
+    if (prevCode && prevCode !== code) {
+      leaveYtRoom();
+    }
+    let room = ytRooms.get(code);
+    if (!room) {
+      room = {
+        code,
+        members: new Set<string>(),
+        playlist: [],
+        currentTrackIndex: 0,
+        playbackState: {
+          isPlaying: false,
+          currentTime: 0,
+          lastUpdatedServerTime: Date.now(),
+        },
+        messages: [],
+        emptyTimer: null,
+      };
+      ytRooms.set(code, room);
+    }
+    if (room.emptyTimer) {
+      clearTimeout(room.emptyTimer);
+      room.emptyTimer = null;
+    }
+    room.members.add(socket.id);
+    socketYtRoom.set(socket.id, code);
+    socket.join(`yt:${code}`);
+
+    socket.emit('yt_room:joined', { state: getYouTubePublicState(room) });
+    broadcastYtRoomUsers(code);
+  };
+
+  // Register global app presence (allows LAN radar, unified Messenger, and Beta YouTube room)
   socket.on('app:register', ({ nickname, networkMode, activeTab }) => {
     const cleanNick = (typeof nickname === 'string' ? nickname : '').trim().slice(0, 24) || 'Участник';
     const cleanMode: NetworkConnectionMode = networkMode === 'lan' ? 'lan' : 'host';
     const cleanTab: AppRoomTab =
-      activeTab === 'chat' || activeTab === 'p2p' ? activeTab : 'video';
+      activeTab === 'chat' || activeTab === 'beta' ? activeTab : 'video';
 
     socket.join(APP_LOBBY_ROOM);
     const existing = onlineAppUsers.get(socket.id);
@@ -2834,7 +2963,7 @@ io.on('connection', (socket) => {
         changed = true;
       }
     }
-    if (activeTab === 'video' || activeTab === 'chat' || activeTab === 'p2p') {
+    if (activeTab === 'video' || activeTab === 'chat' || activeTab === 'beta') {
       if (user.activeTab !== activeTab) {
         user.activeTab = activeTab;
         changed = true;
@@ -2849,59 +2978,333 @@ io.on('connection', (socket) => {
       if (cKey) broadcastChatRoomUsers(cKey);
       const pKey = socketP2PRoom.get(socket.id);
       if (pKey) broadcastP2PRoomUsers(pKey);
+      const ytCode = socketYtRoom.get(socket.id);
+      if (ytCode) broadcastYtRoomUsers(ytCode);
     }
   });
 
+  const ensureAppUser = (fallbackTab: AppRoomTab = 'video'): AppUserPresence => {
+    const existing = onlineAppUsers.get(socket.id);
+    if (existing) return existing;
+    socket.join(APP_LOBBY_ROOM);
+    const created: AppUserPresence = {
+      id: socket.id,
+      nickname: 'Участник',
+      networkMode: 'host',
+      lanGroupHash,
+      activeTab: fallbackTab,
+      inVideoRoomId: currentRoomId ?? null,
+      joinedAt: Date.now(),
+    };
+    onlineAppUsers.set(socket.id, created);
+    broadcastAppUsers();
+    return created;
+  };
+
   socket.on('chat_room:create', () => {
-    if (!onlineAppUsers.has(socket.id)) return;
-    const code = generate4DigitCode((c) => chatRooms.has(`code:${c}`));
+    ensureAppUser('chat');
+    const code = generate4DigitCode((c) => chatRooms.has(`code:${c}`) || p2pRooms.has(`code:${c}`));
     joinChatRoom(`code:${code}`, code, false);
   });
 
   socket.on('chat_room:join', ({ code }) => {
-    if (!onlineAppUsers.has(socket.id)) return;
+    ensureAppUser('chat');
     const cleanCode = typeof code === 'string' ? code.trim() : '';
     if (!FOUR_DIGIT_CODE_RE.test(cleanCode)) {
-      socket.emit('error:notification', { message: 'Введите код чата из 4 цифр (например: 4829).' });
+      socket.emit('error:notification', { message: 'Введите код комнаты из 4 цифр (например: 4829).' });
       return;
     }
     joinChatRoom(`code:${cleanCode}`, cleanCode, false);
   });
 
   socket.on('chat_room:join_lan', () => {
-    if (!onlineAppUsers.has(socket.id)) return;
+    ensureAppUser('chat');
     joinChatRoom(`lan:${lanGroupHash || 'local'}`, null, true);
   });
 
   socket.on('chat_room:leave', () => {
     leaveChatRoom();
     socket.emit('chat_room:left');
+    socket.emit('p2p_room:left');
   });
 
   socket.on('p2p_room:create', () => {
-    if (!onlineAppUsers.has(socket.id)) return;
-    const code = generate4DigitCode((c) => p2pRooms.has(`code:${c}`));
-    joinP2PRoom(`code:${code}`, code, false);
+    ensureAppUser('chat');
+    const code = generate4DigitCode((c) => chatRooms.has(`code:${c}`) || p2pRooms.has(`code:${c}`));
+    joinChatRoom(`code:${code}`, code, false);
   });
 
   socket.on('p2p_room:join', ({ code }) => {
-    if (!onlineAppUsers.has(socket.id)) return;
+    ensureAppUser('chat');
     const cleanCode = typeof code === 'string' ? code.trim() : '';
     if (!FOUR_DIGIT_CODE_RE.test(cleanCode)) {
-      socket.emit('error:notification', { message: 'Введите код обмена из 4 цифр (например: 7315).' });
+      socket.emit('error:notification', { message: 'Введите код из 4 цифр (например: 7315).' });
       return;
     }
-    joinP2PRoom(`code:${cleanCode}`, cleanCode, false);
+    joinChatRoom(`code:${cleanCode}`, cleanCode, false);
   });
 
   socket.on('p2p_room:join_lan', () => {
-    if (!onlineAppUsers.has(socket.id)) return;
-    joinP2PRoom(`lan:${lanGroupHash || 'local'}`, null, true);
+    ensureAppUser('chat');
+    joinChatRoom(`lan:${lanGroupHash || 'local'}`, null, true);
   });
 
   socket.on('p2p_room:leave', () => {
-    leaveP2PRoom();
+    leaveChatRoom();
+    socket.emit('chat_room:left');
     socket.emit('p2p_room:left');
+  });
+
+  // Beta Mode: YouTube Together Room handlers
+  socket.on('yt_room:create', () => {
+    ensureAppUser('beta');
+    const code = generate4DigitCode((c) => ytRooms.has(c));
+    joinYtRoom(code);
+  });
+
+  socket.on('yt_room:join', ({ code }) => {
+    ensureAppUser('beta');
+    const cleanCode = typeof code === 'string' ? code.trim() : '';
+    if (!FOUR_DIGIT_CODE_RE.test(cleanCode)) {
+      socket.emit('error:notification', { message: 'Введите код YouTube-комнаты из 4 цифр (например: 4829).' });
+      return;
+    }
+    joinYtRoom(cleanCode);
+  });
+
+  socket.on('yt_room:leave', () => {
+    leaveYtRoom();
+    socket.emit('yt_room:left');
+  });
+
+  socket.on('yt_room:add_track', ({ videoId, title, author, playNow }) => {
+    const user = onlineAppUsers.get(socket.id);
+    const code = socketYtRoom.get(socket.id);
+    const room = code ? ytRooms.get(code) : undefined;
+    if (!user || !room) return;
+
+    const cleanVideoId = typeof videoId === 'string' ? videoId.trim() : '';
+    if (!SAFE_YT_ID_RE.test(cleanVideoId)) {
+      socket.emit('error:notification', { message: 'Некорректная ссылка или ID видео YouTube.' });
+      return;
+    }
+    if (room.playlist.length >= MAX_YT_PLAYLIST) {
+      socket.emit('error:notification', { message: 'В плейлисте максимум 50 видео.' });
+      return;
+    }
+
+    const cleanTitle =
+      (typeof title === 'string' ? title : '').replace(/[\r\n]+/g, ' ').trim().slice(0, 140) ||
+      `YouTube видео (${cleanVideoId})`;
+    const cleanAuthor =
+      typeof author === 'string'
+        ? author.replace(/[\r\n]+/g, ' ').trim().slice(0, 80) || undefined
+        : undefined;
+
+    const wasEmpty = room.playlist.length === 0;
+    const track: YouTubeTrack = {
+      id: uuidv4(),
+      videoId: cleanVideoId,
+      title: cleanTitle,
+      author: cleanAuthor,
+      url: `https://www.youtube.com/watch?v=${cleanVideoId}`,
+      addedBy: user.nickname,
+      addedAt: Date.now(),
+    };
+    room.playlist.push(track);
+
+    const shouldPlayImmediately = wasEmpty || Boolean(playNow);
+    const now = Date.now();
+    if (shouldPlayImmediately) {
+      room.currentTrackIndex = room.playlist.length - 1;
+      room.playbackState = {
+        isPlaying: true,
+        currentTime: 0,
+        lastUpdatedServerTime: now,
+      };
+    }
+
+    io.to(`yt:${room.code}`).emit('yt_room:playlist_updated', {
+      playlist: room.playlist,
+      currentTrackIndex: room.currentTrackIndex,
+    });
+    if (shouldPlayImmediately) {
+      if (!wasEmpty) {
+        io.to(`yt:${room.code}`).emit('yt_room:sync_seek', {
+          targetTime: 0,
+          serverTimestamp: now,
+        });
+      }
+      io.to(`yt:${room.code}`).emit('yt_room:sync_play', {
+        currentTime: 0,
+        serverTimestamp: now,
+      });
+    }
+  });
+
+  socket.on('yt_room:change_track', ({ trackIndex }) => {
+    const code = socketYtRoom.get(socket.id);
+    const room = code ? ytRooms.get(code) : undefined;
+    if (!room || !room.members.has(socket.id)) return;
+    if (!Number.isInteger(trackIndex) || trackIndex < 0 || trackIndex >= room.playlist.length) return;
+
+    room.currentTrackIndex = trackIndex;
+    const now = Date.now();
+    room.playbackState = {
+      isPlaying: true,
+      currentTime: 0,
+      lastUpdatedServerTime: now,
+    };
+
+    io.to(`yt:${room.code}`).emit('yt_room:playlist_updated', {
+      playlist: room.playlist,
+      currentTrackIndex: room.currentTrackIndex,
+    });
+    io.to(`yt:${room.code}`).emit('yt_room:sync_seek', {
+      targetTime: 0,
+      serverTimestamp: now,
+    });
+    io.to(`yt:${room.code}`).emit('yt_room:sync_play', {
+      currentTime: 0,
+      serverTimestamp: now,
+    });
+  });
+
+  socket.on('yt_room:delete_track', ({ trackId }) => {
+    const code = socketYtRoom.get(socket.id);
+    const room = code ? ytRooms.get(code) : undefined;
+    if (!room || !room.members.has(socket.id) || typeof trackId !== 'string') return;
+    const idx = room.playlist.findIndex((t) => t.id === trackId);
+    if (idx === -1) return;
+
+    const wasActive = idx === room.currentTrackIndex;
+    room.playlist.splice(idx, 1);
+    if (room.playlist.length === 0) {
+      room.currentTrackIndex = 0;
+      room.playbackState = {
+        isPlaying: false,
+        currentTime: 0,
+        lastUpdatedServerTime: Date.now(),
+      };
+    } else if (room.currentTrackIndex >= room.playlist.length) {
+      room.currentTrackIndex = room.playlist.length - 1;
+    } else if (idx < room.currentTrackIndex) {
+      room.currentTrackIndex = Math.max(0, room.currentTrackIndex - 1);
+    }
+
+    io.to(`yt:${room.code}`).emit('yt_room:playlist_updated', {
+      playlist: room.playlist,
+      currentTrackIndex: room.currentTrackIndex,
+    });
+    if (wasActive && room.playlist.length > 0) {
+      const now = Date.now();
+      room.playbackState = {
+        isPlaying: true,
+        currentTime: 0,
+        lastUpdatedServerTime: now,
+      };
+      io.to(`yt:${room.code}`).emit('yt_room:sync_seek', { targetTime: 0, serverTimestamp: now });
+      io.to(`yt:${room.code}`).emit('yt_room:sync_play', { currentTime: 0, serverTimestamp: now });
+    }
+  });
+
+  socket.on('yt_room:play', ({ currentTime }) => {
+    const code = socketYtRoom.get(socket.id);
+    const room = code ? ytRooms.get(code) : undefined;
+    if (!room || !room.members.has(socket.id)) return;
+    const safeTime = Number.isFinite(currentTime) && currentTime >= 0 ? currentTime : 0;
+    const now = Date.now();
+    room.playbackState = {
+      isPlaying: true,
+      currentTime: safeTime,
+      lastUpdatedServerTime: now,
+    };
+    io.to(`yt:${room.code}`).emit('yt_room:sync_play', {
+      currentTime: safeTime,
+      serverTimestamp: now,
+    });
+  });
+
+  socket.on('yt_room:pause', ({ currentTime }) => {
+    const code = socketYtRoom.get(socket.id);
+    const room = code ? ytRooms.get(code) : undefined;
+    if (!room || !room.members.has(socket.id)) return;
+    const safeTime = Number.isFinite(currentTime) && currentTime >= 0 ? currentTime : 0;
+    room.playbackState = {
+      isPlaying: false,
+      currentTime: safeTime,
+      lastUpdatedServerTime: Date.now(),
+    };
+    io.to(`yt:${room.code}`).emit('yt_room:sync_pause', {
+      currentTime: safeTime,
+    });
+  });
+
+  socket.on('yt_room:seek', ({ targetTime }) => {
+    const code = socketYtRoom.get(socket.id);
+    const room = code ? ytRooms.get(code) : undefined;
+    if (!room || !room.members.has(socket.id)) return;
+    const safeTime = Number.isFinite(targetTime) && targetTime >= 0 ? targetTime : 0;
+    const now = Date.now();
+    room.playbackState.currentTime = safeTime;
+    room.playbackState.lastUpdatedServerTime = now;
+    io.to(`yt:${room.code}`).emit('yt_room:sync_seek', {
+      targetTime: safeTime,
+      serverTimestamp: now,
+    });
+  });
+
+  socket.on('yt_room:chat_send', ({ text, replyTo, stickerId }) => {
+    const user = onlineAppUsers.get(socket.id);
+    const code = socketYtRoom.get(socket.id);
+    const room = code ? ytRooms.get(code) : undefined;
+    if (!user || !room || !room.members.has(socket.id)) return;
+
+    const cleanReplyTo = sanitizeReplyTo(replyTo);
+    const stickerUrl = resolveDynamicStickerUrl(stickerId);
+    let msg: ChatMessage | null = null;
+
+    if (stickerUrl && typeof stickerId === 'string') {
+      msg = {
+        id: uuidv4(),
+        userId: socket.id,
+        nickname: user.nickname,
+        text: '',
+        timestamp: Date.now(),
+        type: 'message',
+        stickerId,
+        stickerUrl,
+        replyTo: cleanReplyTo,
+      };
+    } else {
+      const cleanText = (text || '').trim().slice(0, 500);
+      if (!cleanText) return;
+      msg = {
+        id: uuidv4(),
+        userId: socket.id,
+        nickname: user.nickname,
+        text: cleanText,
+        timestamp: Date.now(),
+        type: 'message',
+        replyTo: cleanReplyTo,
+      };
+    }
+
+    room.messages.push(msg);
+    if (room.messages.length > MAX_YT_MESSAGES) {
+      room.messages.splice(0, room.messages.length - MAX_YT_MESSAGES);
+    }
+    io.to(`yt:${room.code}`).emit('yt_room:chat_message', msg);
+  });
+
+  socket.on('yt_room:chat_delete', ({ messageId }) => {
+    const code = socketYtRoom.get(socket.id);
+    const room = code ? ytRooms.get(code) : undefined;
+    if (!room || !messageId) return;
+    const idx = room.messages.findIndex((m) => m.id === messageId && m.userId === socket.id);
+    if (idx === -1) return;
+    room.messages.splice(idx, 1);
+    io.to(`yt:${room.code}`).emit('yt_room:chat_deleted', { messageId });
   });
 
   socket.on('global_chat:send', ({ text, replyTo, stickerId }) => {
@@ -3165,6 +3568,8 @@ io.on('connection', (socket) => {
       if (cKey) broadcastChatRoomUsers(cKey);
       const pKey = socketP2PRoom.get(socket.id);
       if (pKey) broadcastP2PRoomUsers(pKey);
+      const ytCode = socketYtRoom.get(socket.id);
+      if (ytCode) broadcastYtRoomUsers(ytCode);
     }
 
     if (!currentRoomId) return;
@@ -4045,6 +4450,7 @@ io.on('connection', (socket) => {
     leaveCurrentVideoRoom();
     leaveChatRoom();
     leaveP2PRoom();
+    leaveYtRoom();
     if (onlineAppUsers.delete(socket.id)) {
       broadcastAppUsers();
     }
@@ -4116,7 +4522,13 @@ async function startServer() {
     app.use((req, res, next) => {
       if (req.method !== 'GET' && req.method !== 'HEAD') return next();
       const reqPath = req.path === '/' ? '/index.html' : req.path;
-      if (reqPath.startsWith('/api/') || reqPath.startsWith('/socket.io/')) return next();
+      if (
+        reqPath.startsWith('/api/') ||
+        reqPath.startsWith('/socket.io/') ||
+        reqPath.startsWith('/auth/')
+      ) {
+        return next();
+      }
 
       const acceptEnc = String(req.headers['accept-encoding'] || '');
       let encoding: 'br' | 'gzip' | null = null;

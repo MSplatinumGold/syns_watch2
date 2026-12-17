@@ -1,5 +1,5 @@
 export type VoiceMode = 'text' | 'voice';
-export type AppRoomTab = 'video' | 'chat' | 'p2p';
+export type AppRoomTab = 'video' | 'chat' | 'beta';
 export type NetworkConnectionMode = 'host' | 'lan';
 
 export interface AppUserPresence {
@@ -10,6 +10,31 @@ export interface AppUserPresence {
   activeTab: AppRoomTab;
   inVideoRoomId?: string | null;
   joinedAt: number;
+}
+
+export interface YouTubeTrack {
+  id: string;
+  videoId: string;
+  title: string;
+  author?: string;
+  url: string;
+  addedBy: string;
+  addedAt: number;
+}
+
+export interface YouTubePlaybackState {
+  isPlaying: boolean;
+  currentTime: number;
+  lastUpdatedServerTime: number;
+}
+
+export interface YouTubeRoomState {
+  code: string;
+  users: AppUserPresence[];
+  playlist: YouTubeTrack[];
+  currentTrackIndex: number;
+  playbackState: YouTubePlaybackState;
+  messages: ChatMessage[];
 }
 
 export interface GlobalP2POfferPayload {
@@ -261,6 +286,22 @@ export interface ClientToServerEvents {
   'p2p_room:join': (payload: { code: string }) => void;
   'p2p_room:join_lan': () => void;
   'p2p_room:leave': () => void;
+  'yt_room:create': () => void;
+  'yt_room:join': (payload: { code: string }) => void;
+  'yt_room:leave': () => void;
+  'yt_room:add_track': (payload: {
+    videoId: string;
+    title?: string;
+    author?: string;
+    playNow?: boolean;
+  }) => void;
+  'yt_room:change_track': (payload: { trackIndex: number }) => void;
+  'yt_room:delete_track': (payload: { trackId: string }) => void;
+  'yt_room:play': (payload: { currentTime: number }) => void;
+  'yt_room:pause': (payload: { currentTime: number }) => void;
+  'yt_room:seek': (payload: { targetTime: number }) => void;
+  'yt_room:chat_send': (payload: { text: string; replyTo?: ChatReplyRef; stickerId?: string }) => void;
+  'yt_room:chat_delete': (payload: { messageId: string }) => void;
   'room:join': (payload: { roomId: string; nickname: string; hostToken?: string }) => void;
   'room:join_lan': (payload: { nickname: string; hostToken?: string }) => void;
   'room:leave': () => void;
@@ -336,6 +377,15 @@ export interface ServerToClientEvents {
   }) => void;
   'p2p_room:left': () => void;
   'p2p_room:users_updated': (payload: { users: AppUserPresence[] }) => void;
+  'yt_room:joined': (payload: { state: YouTubeRoomState }) => void;
+  'yt_room:left': () => void;
+  'yt_room:users_updated': (payload: { users: AppUserPresence[] }) => void;
+  'yt_room:playlist_updated': (payload: { playlist: YouTubeTrack[]; currentTrackIndex: number }) => void;
+  'yt_room:sync_play': (payload: { currentTime: number; serverTimestamp: number }) => void;
+  'yt_room:sync_pause': (payload: { currentTime: number }) => void;
+  'yt_room:sync_seek': (payload: { targetTime: number; serverTimestamp: number }) => void;
+  'yt_room:chat_message': (message: ChatMessage) => void;
+  'yt_room:chat_deleted': (payload: { messageId: string }) => void;
   'global_chat:message': (message: ChatMessage) => void;
   'global_chat:deleted': (payload: { messageId: string }) => void;
   'global_chat:media_pruned': (payload: { deletedMediaIds: string[] }) => void;

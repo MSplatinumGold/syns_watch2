@@ -16,7 +16,7 @@ export const DEFAULT_HOST_SERVER_URL = 'https://syns-watch2-2y10.onrender.com';
 
 const metaEnv = (import.meta as { env?: Record<string, string | undefined> }).env;
 const ENV_DEFAULT_SERVER_URL = normalizeServerUrl(
-  metaEnv?.VITE_DEFAULT_SERVER_URL || DEFAULT_HOST_SERVER_URL
+  metaEnv?.VITE_DEFAULT_SERVER_URL || ''
 );
 const ENV_DEFAULT_BEACON_URL = normalizeHttpUrl(
   metaEnv?.VITE_BEACON_URL || ''
@@ -162,6 +162,8 @@ export function getServerConfigSnapshot(): ServerConfigSnapshot {
   let activeServerUrl = '';
   let source: ServerResolutionSource = 'origin';
 
+  const isNativeApp = isNativeCapacitorApp();
+
   if (networkMode === 'lan' && lanServerUrl) {
     activeServerUrl = lanServerUrl;
     source = 'lan';
@@ -173,6 +175,9 @@ export function getServerConfigSnapshot(): ServerConfigSnapshot {
     source = 'beacon';
   } else if (ENV_DEFAULT_SERVER_URL) {
     activeServerUrl = ENV_DEFAULT_SERVER_URL;
+    source = 'default';
+  } else if (DEFAULT_HOST_SERVER_URL) {
+    activeServerUrl = DEFAULT_HOST_SERVER_URL;
     source = 'default';
   } else if (manualServerUrl) {
     activeServerUrl = manualServerUrl;
@@ -190,7 +195,7 @@ export function getServerConfigSnapshot(): ServerConfigSnapshot {
     beaconResolvedUrl,
     beaconUpdatedAt,
     history: getServerHistory(),
-    isNativeApp: isNativeCapacitorApp(),
+    isNativeApp,
   };
 }
 
@@ -535,21 +540,54 @@ export async function testServerConnection(
   }
 }
 
+export type InviteTargetKind = 'video' | 'chat' | 'beta';
+
 /**
- * Builds a shareable invite link carrying both room code and current host server URL.
+ * QR code button is strictly reserved for PC/desktop browsers (never APK or mobile touch devices).
  */
-export function buildRoomInviteUrl(roomId: string): string {
-  const cleanRoom = roomId.trim().toLowerCase();
+export function isDesktopQrSupported(): boolean {
+  if (typeof window === 'undefined') return false;
+  if (isNativeCapacitorApp()) return false;
+  const finePointer =
+    typeof window.matchMedia === 'function'
+      ? window.matchMedia('(hover: hover) and (pointer: fine)').matches
+      : true;
+  return finePointer && window.innerWidth >= 768;
+}
+
+/**
+ * Builds a shareable invite link carrying room code, target section, and current host server URL.
+ */
+export function buildInviteUrl(kind: InviteTargetKind, code: string): string {
+  const cleanCode = code.trim().toLowerCase();
   const active = getActiveServerUrl();
-  const baseWebUrl = active || (typeof window !== 'undefined' ? window.location.origin : '');
-  const serverParam = active || (typeof window !== 'undefined' && window.location.origin.startsWith('http') ? window.location.origin : '');
+  const baseWebUrl =
+    active ||
+    (typeof window !== 'undefined' && window.location.origin.startsWith('http')
+      ? window.location.origin
+      : '');
+  const serverParam =
+    active ||
+    (typeof window !== 'undefined' && window.location.origin.startsWith('http')
+      ? window.location.origin
+      : '');
 
   if (!baseWebUrl) {
-    return `?room=${encodeURIComponent(cleanRoom)}`;
+    if (kind === 'chat') return `?tab=chat&chatCode=${encodeURIComponent(cleanCode)}`;
+    if (kind === 'beta') return `?tab=beta&ytRoom=${encodeURIComponent(cleanCode)}`;
+    return `?room=${encodeURIComponent(cleanCode)}`;
   }
 
   const url = new URL(baseWebUrl);
-  url.searchParams.set('room', cleanRoom);
+  if (kind === 'chat') {
+    url.searchParams.set('tab', 'chat');
+    url.searchParams.set('chatCode', cleanCode);
+  } else if (kind === 'beta') {
+    url.searchParams.set('tab', 'beta');
+    url.searchParams.set('ytRoom', cleanCode);
+  } else {
+    url.searchParams.set('room', cleanCode);
+  }
   if (serverParam) {
     url.searchParams.set('server', serverParam);
   }
@@ -557,13 +595,29 @@ export function buildRoomInviteUrl(roomId: string): string {
 }
 
 /**
- * Parses either a plain room code ("7x9k2a") or a pasted invite URL containing ?room=...&server=...
+ * Builds a shareable invite link carrying both room code and current host server URL.
  */
-export function parseInviteInput(rawInput: string): { roomId: string; serverUrl?: string } {
+export function buildRoomInviteUrl(roomId: string): string {
+  return buildInviteUrl('video', roomId);
+}
+
+/**
+ * Parses either a plain room code ("4829") or a pasted invite URL containing ?room=..., ?chatCode=..., ?ytRoom=..., &server=...
+ */
+export function parseInviteInput(rawInput: string): {
+  roomId: string;
+  serverUrl?: string;
+  kind?: InviteTargetKind;
+} {
   const trimmed = rawInput.trim();
   if (!trimmed) return { roomId: '' };
 
-  if (trimmed.includes('://') || trimmed.includes('room=')) {
+  if (
+    trimmed.includes('://') ||
+    trimmed.includes('room=') ||
+    trimmed.includes('chatCode=') ||
+    trimmed.includes('ytRoom=')
+  ) {
     try {
       const normalized = trimmed.startsWith('?')
         ? `https://placeholder.local/${trimmed}`
@@ -572,15 +626,32 @@ export function parseInviteInput(rawInput: string): { roomId: string; serverUrl?
         : trimmed;
       const parsed = new URL(normalized);
       const roomParam = parsed.searchParams.get('room');
+      const chatParam = parsed.searchParams.get('chatCode');
+      const ytParam = parsed.searchParams.get('ytRoom');
       const serverParam = parsed.searchParams.get('server');
       const resolvedServer =
         (serverParam ? normalizeServerUrl(serverParam) : '') ||
         (trimmed.includes('://') && !parsed.hostname.endsWith('.local') ? parsed.origin : '');
 
+      if (ytParam) {
+        return {
+          roomId: ytParam.trim().toLowerCase(),
+          serverUrl: resolvedServer || undefined,
+          kind: 'beta',
+        };
+      }
+      if (chatParam) {
+        return {
+          roomId: chatParam.trim().toLowerCase(),
+          serverUrl: resolvedServer || undefined,
+          kind: 'chat',
+        };
+      }
       if (roomParam) {
         return {
           roomId: roomParam.trim().toLowerCase(),
           serverUrl: resolvedServer || undefined,
+          kind: 'video',
         };
       }
     } catch {}

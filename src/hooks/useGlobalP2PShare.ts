@@ -35,6 +35,7 @@ export interface OutgoingP2PTransfer {
   status: 'waiting' | 'sending' | 'completed' | 'rejected' | 'cancelled' | 'error';
   viaServer?: boolean;
   errorMessage?: string;
+  createdAt: number;
 }
 
 export interface IncomingP2PTransfer {
@@ -50,6 +51,7 @@ export interface IncomingP2PTransfer {
   blobUrl?: string;
   viaServer?: boolean;
   errorMessage?: string;
+  createdAt: number;
 }
 
 interface OutgoingConnectionCtx {
@@ -307,6 +309,7 @@ export function useGlobalP2PShare(
         receivedBytes: 0,
         speedBps: 0,
         status: 'pending',
+        createdAt: Date.now(),
       };
       incomingMetaRef.current.set(offer.transferId, item);
       setIncomingTransfers((prev) => [item, ...prev.filter((i) => i.transferId !== offer.transferId)]);
@@ -547,6 +550,7 @@ export function useGlobalP2PShare(
         status: 'completed',
         blobUrl: resolvedUrl,
         viaServer: true,
+        createdAt: Date.now(),
       };
       incomingMetaRef.current.set(item.transferId, item);
       setIncomingTransfers((prev) => [item, ...prev.filter((i) => i.transferId !== item.transferId)]);
@@ -586,6 +590,7 @@ export function useGlobalP2PShare(
           const transferId = createTransferId();
           const entryKeys = recipients.map((r) => `${transferId}:${r.id}`);
 
+          const nowTs = Date.now();
           for (const recipient of recipients) {
             newEntries.push({
               key: `${transferId}:${recipient.id}`,
@@ -599,6 +604,7 @@ export function useGlobalP2PShare(
               speedBps: 0,
               status: 'sending',
               viaServer: true,
+              createdAt: nowTs,
             });
           }
 
@@ -697,6 +703,7 @@ export function useGlobalP2PShare(
           targetUserIds: targetIds,
         });
 
+        const nowTs = Date.now();
         for (const recipient of recipients) {
           newEntries.push({
             key: `${transferId}:${recipient.id}`,
@@ -710,6 +717,7 @@ export function useGlobalP2PShare(
             speedBps: 0,
             status: 'waiting',
             viaServer: false,
+            createdAt: nowTs,
           });
         }
       }
