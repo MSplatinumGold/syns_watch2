@@ -14,11 +14,12 @@ const KEY_SERVER_HISTORY = 'watchparty_server_history';
 
 export const DEFAULT_HOST_SERVER_URL = 'https://syns-watch2-2y10.onrender.com';
 
+const metaEnv = (import.meta as { env?: Record<string, string | undefined> }).env;
 const ENV_DEFAULT_SERVER_URL = normalizeServerUrl(
-  import.meta.env.VITE_DEFAULT_SERVER_URL || DEFAULT_HOST_SERVER_URL
+  metaEnv?.VITE_DEFAULT_SERVER_URL || DEFAULT_HOST_SERVER_URL
 );
 const ENV_DEFAULT_BEACON_URL = normalizeHttpUrl(
-  import.meta.env.VITE_BEACON_URL || ''
+  metaEnv?.VITE_BEACON_URL || ''
 );
 
 export type ServerResolutionSource = 'manual' | 'beacon' | 'default' | 'origin' | 'lan';
@@ -229,6 +230,26 @@ export function resolveServerUrl(pathOrUrl: string): string {
     return pathOrUrl;
   }
   if (pathOrUrl.startsWith('/stickers/')) {
+    return pathOrUrl;
+  }
+  const active = getActiveServerUrl();
+  if (!active) return pathOrUrl;
+  const cleanPath = pathOrUrl.startsWith('/') ? pathOrUrl : `/${pathOrUrl}`;
+  return `${active}${cleanPath}`;
+}
+
+/**
+ * Always resolves a relative server route against the active remote server URL
+ * (used for server-hosted dynamic stickers in Capacitor APK).
+ */
+export function resolveRemoteServerUrl(pathOrUrl: string): string {
+  if (!pathOrUrl) return pathOrUrl;
+  if (
+    pathOrUrl.startsWith('blob:') ||
+    pathOrUrl.startsWith('data:') ||
+    pathOrUrl.startsWith('http://') ||
+    pathOrUrl.startsWith('https://')
+  ) {
     return pathOrUrl;
   }
   const active = getActiveServerUrl();

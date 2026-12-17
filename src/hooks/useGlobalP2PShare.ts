@@ -10,8 +10,6 @@ import type {
 } from '../types/watchparty.ts';
 import { resolveServerUrl } from '../utils/serverConfig.ts';
 
-const MAX_RELAY_FILE_BYTES = 50 * 1024 * 1024; // 50 MB server relay cap
-
 const CHUNK_SIZE = 32 * 1024; // 32 KB binary frame
 const HIGH_WATERMARK = 512 * 1024;
 const LOW_THRESHOLD = 128 * 1024;
@@ -587,26 +585,6 @@ export function useGlobalP2PShare(
           if (file.size <= 0) continue;
           const transferId = createTransferId();
           const entryKeys = recipients.map((r) => `${transferId}:${r.id}`);
-
-          if (file.size > MAX_RELAY_FILE_BYTES) {
-            for (const recipient of recipients) {
-              newEntries.push({
-                key: `${transferId}:${recipient.id}`,
-                transferId,
-                targetUserId: recipient.id,
-                targetNickname: recipient.nickname,
-                fileName: file.name || 'file',
-                size: file.size,
-                mimeType: file.type || 'application/octet-stream',
-                sentBytes: 0,
-                speedBps: 0,
-                status: 'error',
-                viaServer: true,
-                errorMessage: 'Лимит через сервер 50 МБ — для больших файлов включите P2P',
-              });
-            }
-            continue;
-          }
 
           for (const recipient of recipients) {
             newEntries.push({

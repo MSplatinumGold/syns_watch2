@@ -22,7 +22,12 @@ import type {
   ServerTrafficStats,
   TrafficCategoryStats,
 } from './src/types/watchparty.ts';
-import { resolveStickerUrl } from './src/utils/stickers.ts';
+import {
+  STICKER_PACKS,
+  BUILTIN_STICKER_IDS,
+  type StickerItem,
+  type StickerPack,
+} from './src/utils/stickerPackData.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -31,6 +36,9 @@ const PORT = Number(process.env.PORT) || 3000;
 const STORAGE_BASE_DIR = path.join(process.cwd(), 'storage', 'rooms');
 const GLOBAL_CHAT_MEDIA_DIR = path.join(process.cwd(), 'storage', 'global_chat_media');
 const P2P_RELAY_DIR = path.join(process.cwd(), 'storage', 'p2p_relay');
+const STORAGE_STICKERS_DIR = path.join(process.cwd(), 'storage', 'stickers');
+const PUBLIC_STICKERS_DIR = path.join(process.cwd(), 'public', 'stickers');
+const DIST_STICKERS_DIR = path.join(process.cwd(), 'dist', 'stickers');
 
 // Ensure base storage directories exist
 if (!fs.existsSync(STORAGE_BASE_DIR)) {
@@ -41,6 +49,195 @@ if (!fs.existsSync(GLOBAL_CHAT_MEDIA_DIR)) {
 }
 if (!fs.existsSync(P2P_RELAY_DIR)) {
   fs.mkdirSync(P2P_RELAY_DIR, { recursive: true });
+}
+if (!fs.existsSync(STORAGE_STICKERS_DIR)) {
+  fs.mkdirSync(STORAGE_STICKERS_DIR, { recursive: true });
+}
+
+// -----------------------------------------------------------------------------
+// Dynamic Server Sticker Discovery (auto-discovers built-in + newly added packs)
+// -----------------------------------------------------------------------------
+const SAFE_STICKER_PACK_RE = /^[a-zA-Z0-9_-]{1,48}$/;
+const SAFE_STICKER_FILE_RE = /^[a-zA-Z0-9._-]{1,96}\.(webp|tgs|png|gif|apng)$/i;
+const STICKER_CATALOG_TTL_MS = 15_000;
+
+const BUILTIN_PACK_NAMES = new Map<string, string>(
+  STICKER_PACKS.map((p) => [p.id, p.name])
+);
+const BUILTIN_PACK_ORDER = new Map<string, number>(
+  STICKER_PACKS.map((p, idx) => [p.id, idx])
+);
+
+let cachedStickerPacks: StickerPack[] = STICKER_PACKS;
+let cachedStickerUrlMap = new Map<string, string>();
+let lastStickerScanAt = 0;
+
+function formatFallbackPackName(packId: string): string {
+  return packId
+    .replace(/[_-]+/g, ' ')
+    .trim()
+    .replace(/\b\w/g, (c) => c.toUpperCase()) || packId;
+}
+
+function getStickerRoots(): string[] {
+  // Ordered lowest -> highest priority so storage/stickers overrides public/dist
+  return [DIST_STICKERS_DIR, PUBLIC_STICKERS_DIR, STORAGE_STICKERS_DIR];
+}
+
+function scanDynamicStickerCatalog(): {
+  packs: StickerPack[];
+  urlMap: Map<string, string>;
+} {
+  const packsMap = new Map<
+    string,
+    { id: string; name: string; items: Map<string, StickerItem> }
+  >();
+
+  for (const rootDir of getStickerRoots()) {
+    const resolvedRoot = path.resolve(rootDir);
+    if (!fs.existsSync(resolvedRoot)) continue;
+
+    let dirEntries: fs.Dirent[];
+    try {
+      dirEntries = fs.readdirSync(resolvedRoot, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+
+    for (const entry of dirEntries) {
+      if (!entry.isDirectory() || !SAFE_STICKER_PACK_RE.test(entry.name)) continue;
+      const packId = entry.name;
+      const packDir = path.resolve(resolvedRoot, packId);
+      if (!packDir.startsWith(resolvedRoot + path.sep)) continue;
+
+      let packName = BUILTIN_PACK_NAMES.get(packId) || formatFallbackPackName(packId);
+      const metaPath = path.resolve(packDir, 'meta.json');
+      if (metaPath.startsWith(packDir + path.sep) && fs.existsSync(metaPath)) {
+        try {
+          const parsedMeta = JSON.parse(fs.readFileSync(metaPath, 'utf-8')) as {
+            name?: unknown;
+          };
+          if (typeof parsedMeta?.name === 'string' && parsedMeta.name.trim()) {
+            packName = parsedMeta.name.trim().slice(0, 48);
+          }
+        } catch {}
+      }
+
+      let packObj = packsMap.get(packId);
+      if (!packObj) {
+        packObj = { id: packId, name: packName, items: new Map<string, StickerItem>() };
+        packsMap.set(packId, packObj);
+      } else {
+        packObj.name = packName;
+      }
+
+      let fileNames: string[];
+      try {
+        fileNames = fs.readdirSync(packDir);
+      } catch {
+        continue;
+      }
+
+      for (const fileName of fileNames) {
+        if (!SAFE_STICKER_FILE_RE.test(fileName)) continue;
+        const filePath = path.resolve(packDir, fileName);
+        if (!filePath.startsWith(packDir + path.sep)) continue;
+
+        let stat: fs.Stats;
+        try {
+          stat = fs.statSync(filePath);
+          if (!stat.isFile() || stat.size <= 0) continue;
+        } catch {
+          continue;
+        }
+
+        const ext = path.extname(fileName).toLowerCase();
+        const base = path.basename(fileName, path.extname(fileName));
+        const stickerId =
+          BUILTIN_STICKER_IDS.has(base) || base.startsWith(`${packId}_`)
+            ? base
+            : `${packId}__${base}`;
+
+        packObj.items.set(stickerId, {
+          id: stickerId,
+          url: `/stickers/${packId}/${fileName}`,
+          animated: ext === '.tgs',
+          version: `${stat.size}-${Math.floor(stat.mtimeMs)}`,
+          builtin: BUILTIN_STICKER_IDS.has(stickerId),
+        });
+      }
+    }
+  }
+
+  // Fallback to compiled list if no sticker directories found on disk
+  if (packsMap.size === 0) {
+    const fallbackMap = new Map<string, string>();
+    for (const p of STICKER_PACKS) {
+      for (const s of p.stickers) fallbackMap.set(s.id, s.url);
+    }
+    return { packs: STICKER_PACKS, urlMap: fallbackMap };
+  }
+
+  const orderedPacks = Array.from(packsMap.values())
+    .filter((p) => p.items.size > 0)
+    .sort((a, b) => {
+      const aOrder = BUILTIN_PACK_ORDER.get(a.id) ?? 9999;
+      const bOrder = BUILTIN_PACK_ORDER.get(b.id) ?? 9999;
+      if (aOrder !== bOrder) return aOrder - bOrder;
+      return a.name.localeCompare(b.name, 'ru');
+    })
+    .map((p) => {
+      const stickers = Array.from(p.items.values()).sort((a, b) =>
+        a.id.localeCompare(b.id, undefined, { numeric: true })
+      );
+      return {
+        id: p.id,
+        name: p.name,
+        count: stickers.length,
+        stickers,
+      } satisfies StickerPack;
+    });
+
+  const urlMap = new Map<string, string>();
+  for (const pack of orderedPacks) {
+    for (const st of pack.stickers) {
+      urlMap.set(st.id, st.url);
+    }
+  }
+
+  return { packs: orderedPacks, urlMap };
+}
+
+function getDynamicStickerCatalog(force = false): StickerPack[] {
+  const now = Date.now();
+  if (force || lastStickerScanAt === 0 || now - lastStickerScanAt >= STICKER_CATALOG_TTL_MS) {
+    const scanned = scanDynamicStickerCatalog();
+    cachedStickerPacks = scanned.packs;
+    cachedStickerUrlMap = scanned.urlMap;
+    lastStickerScanAt = now;
+  }
+  return cachedStickerPacks;
+}
+
+function resolveDynamicStickerUrl(stickerId: unknown): string | null {
+  if (typeof stickerId !== 'string' || !stickerId) return null;
+  getDynamicStickerCatalog(false);
+  let found = cachedStickerUrlMap.get(stickerId);
+  if (!found && Date.now() - lastStickerScanAt >= 1000) {
+    getDynamicStickerCatalog(true);
+    found = cachedStickerUrlMap.get(stickerId);
+  }
+  return found || null;
+}
+
+function getStickerMimeType(filePath: string): string {
+  const ext = path.extname(filePath).toLowerCase();
+  if (ext === '.tgs') return 'application/gzip';
+  if (ext === '.webp') return 'image/webp';
+  if (ext === '.png') return 'image/png';
+  if (ext === '.gif') return 'image/gif';
+  if (ext === '.apng') return 'image/apng';
+  return 'application/octet-stream';
 }
 
 // -----------------------------------------------------------------------------
@@ -618,8 +815,7 @@ const globalChatMediaUpload = multer({
   },
 });
 
-const MAX_RELAY_FILE_BYTES = 50 * 1024 * 1024; // 50 MB per file when P2P is off
-const MAX_RELAY_TOTAL_BYTES = 150 * 1024 * 1024; // 150 MB global relay FIFO pool
+const MAX_RELAY_TOTAL_BYTES = 2 * 1024 * 1024 * 1024; // 2 GB global relay FIFO pool
 const RELAY_TTL_MS = 15 * 60 * 1000; // 15 min TTL
 
 interface RelayFileEntry {
@@ -675,11 +871,9 @@ const p2pRelayStorage = multer.diskStorage({
   },
 });
 
+// No per-file size limit for server relay; streamed directly to disk via diskStorage
 const p2pRelayUpload = multer({
   storage: p2pRelayStorage,
-  limits: {
-    fileSize: MAX_RELAY_FILE_BYTES,
-  },
 });
 
 const app = express();
@@ -688,6 +882,7 @@ app.set('trust proxy', true);
 const server = http.createServer(app);
 server.keepAliveTimeout = 65000;
 server.headersTimeout = 66000;
+server.requestTimeout = 0; // Allow large slow uploads/streams without Node 5-min timeout
 
 const io = new SocketIOServer<ClientToServerEvents, ServerToClientEvents>(server, {
   cors: {
@@ -2118,10 +2313,6 @@ app.post('/api/p2p-relay/upload', (req, res) => {
 
   p2pRelayUpload.single('file')(req, res, async (err) => {
     if (err) {
-      if (err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE') {
-        res.status(413).json({ error: 'Файл превышает лимит 50 МБ для серверной отправки' });
-        return;
-      }
       res.status(400).json({ error: err.message || 'Ошибка загрузки файла' });
       return;
     }
@@ -2254,6 +2445,46 @@ app.get('/api/p2p-relay/:relayId', async (req, res) => {
     req.on('close', () => fileStream.destroy());
     fileStream.pipe(res);
   }
+});
+
+// -----------------------------------------------------------------------------
+// Dynamic Stickers API & Runtime File Serving
+// -----------------------------------------------------------------------------
+app.get('/api/stickers', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+  const packs = getDynamicStickerCatalog(true);
+  res.json({ packs, updatedAt: lastStickerScanAt });
+});
+
+app.get('/stickers/:packId/:filename', async (req, res) => {
+  const { packId, filename } = req.params;
+  if (!SAFE_STICKER_PACK_RE.test(packId) || !SAFE_STICKER_FILE_RE.test(filename)) {
+    res.status(400).send('Invalid sticker path');
+    return;
+  }
+
+  // Prefer runtime storage/stickers, then public/stickers, then dist/stickers
+  const roots = [STORAGE_STICKERS_DIR, PUBLIC_STICKERS_DIR, DIST_STICKERS_DIR];
+  for (const root of roots) {
+    const resolvedRoot = path.resolve(root);
+    const resolvedFile = path.resolve(resolvedRoot, packId, filename);
+    if (!resolvedFile.startsWith(resolvedRoot + path.sep)) {
+      continue;
+    }
+    try {
+      const stat = await fsPromises.stat(resolvedFile);
+      if (!stat.isFile()) continue;
+      res.setHeader('Content-Type', getStickerMimeType(resolvedFile));
+      res.setHeader('Content-Length', String(stat.size));
+      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      const stream = fs.createReadStream(resolvedFile);
+      req.on('close', () => stream.destroy());
+      stream.pipe(res);
+      return;
+    } catch {}
+  }
+
+  res.status(404).send('Sticker not found');
 });
 
 // -----------------------------------------------------------------------------
@@ -2680,7 +2911,7 @@ io.on('connection', (socket) => {
     if (!user || !chatRoom) return;
 
     const cleanReplyTo = sanitizeReplyTo(replyTo);
-    const stickerUrl = resolveStickerUrl(stickerId);
+    const stickerUrl = resolveDynamicStickerUrl(stickerId);
 
     if (stickerUrl && typeof stickerId === 'string') {
       const stickerMsg: ChatMessage = {
@@ -3617,7 +3848,7 @@ io.on('connection', (socket) => {
     const cleanReplyTo = sanitizeReplyTo(replyTo);
 
     // Handle Telegram-style instant sticker message (any valid sticker across all packs)
-    const stickerUrl = resolveStickerUrl(stickerId);
+    const stickerUrl = resolveDynamicStickerUrl(stickerId);
     if (stickerUrl && typeof stickerId === 'string') {
       const messageId = uuidv4();
       const stickerMsg: ChatMessage = {

@@ -46,6 +46,7 @@ import { formatBytes } from './utils/format.ts';
 import { applyUiTheme, getSavedUiTheme, type UiThemeId } from './utils/themes.ts';
 import type { MechanicsTabId } from './utils/mechanics.ts';
 import { initChatSoundUnlock, playChatNotificationSound } from './utils/chatSound.ts';
+import { refreshStickerPacksFromServer } from './utils/stickers.ts';
 import {
   getServerConfigSnapshot,
   subscribeServerConfig,
@@ -357,6 +358,11 @@ export default function App() {
       }
     } catch {}
   }, [nickname]);
+
+  useEffect(() => {
+    if (!isConnected) return;
+    void refreshStickerPacksFromServer();
+  }, [isConnected, serverConfig.activeServerUrl]);
 
   const {
     outgoingTransfers: globalP2POutgoing,

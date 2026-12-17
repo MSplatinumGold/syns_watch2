@@ -19,6 +19,7 @@ import {
   LogOut,
   KeyRound,
   Plus,
+  RefreshCw,
 } from 'lucide-react';
 import type {
   AppUserPresence,
@@ -27,7 +28,11 @@ import type {
   NetworkConnectionMode,
 } from '../types/watchparty.ts';
 import { copyToClipboard, formatBytes } from '../utils/format.ts';
-import { STICKER_PACKS } from '../utils/stickers.ts';
+import {
+  refreshStickerPacksFromServer,
+  useStickerPacks,
+  useStickerSyncState,
+} from '../utils/stickers.ts';
 import {
   compressImageForChat,
   fetchAndCacheChatImage,
@@ -115,8 +120,12 @@ export const GlobalChatRoom: React.FC<GlobalChatRoomProps> = ({
   const [codeInput, setCodeInput] = useState('');
   const [codeError, setCodeError] = useState('');
   const [copiedCode, setCopiedCode] = useState(false);
+  const stickerPacks = useStickerPacks();
+  const stickerSync = useStickerSyncState();
   const [showStickers, setShowStickers] = useState(false);
-  const [activeStickerPackId, setActiveStickerPackId] = useState(STICKER_PACKS[0]?.id || 'animals');
+  const [activeStickerPackId, setActiveStickerPackId] = useState(
+    () => stickerPacks[0]?.id || 'persik'
+  );
   const [replyingTo, setReplyingTo] = useState<ChatReplyRef | null>(null);
   const [pendingMediaFile, setPendingMediaFile] = useState<File | null>(null);
   const [pendingMediaPreview, setPendingMediaPreview] = useState<string | null>(null);
@@ -261,7 +270,7 @@ export const GlobalChatRoom: React.FC<GlobalChatRoomProps> = ({
     setShowStickers(false);
   };
 
-  const activePack = STICKER_PACKS.find((p) => p.id === activeStickerPackId) || STICKER_PACKS[0];
+  const activePack = stickerPacks.find((p) => p.id === activeStickerPackId) || stickerPacks[0];
   const visibleUsers = onlineUsers;
 
   const formatTimeLabel = (ts: number) => {
@@ -631,21 +640,34 @@ export const GlobalChatRoom: React.FC<GlobalChatRoomProps> = ({
               ref={stickerPanelRef}
               className="absolute bottom-full left-2 right-2 sm:left-auto sm:right-3 mb-2 sm:w-80 bg-neutral-900 border border-neutral-700/80 rounded-2xl shadow-2xl p-2.5 z-30"
             >
-              <div className="flex items-center gap-1 overflow-x-auto pb-2 mb-2 border-b border-neutral-800">
-                {STICKER_PACKS.map((pack) => (
-                  <button
-                    key={pack.id}
-                    type="button"
-                    onClick={() => setActiveStickerPackId(pack.id)}
-                    className={`px-2.5 py-1 rounded-lg text-[11px] font-medium whitespace-nowrap cursor-pointer ${
-                      activeStickerPackId === pack.id
-                        ? 'bg-neutral-800 text-white'
-                        : 'text-neutral-400 hover:text-white'
-                    }`}
-                  >
-                    {pack.name}
-                  </button>
-                ))}
+              <div className="flex items-center gap-1 pb-2 mb-2 border-b border-neutral-800">
+                <div className="flex-1 min-w-0 flex items-center gap-1 overflow-x-auto">
+                  {stickerPacks.map((pack) => (
+                    <button
+                      key={pack.id}
+                      type="button"
+                      onClick={() => setActiveStickerPackId(pack.id)}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-medium whitespace-nowrap cursor-pointer shrink-0 ${
+                        activePack?.id === pack.id
+                          ? 'bg-neutral-800 text-white'
+                          : 'text-neutral-400 hover:text-white'
+                      }`}
+                    >
+                      {pack.name}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void refreshStickerPacksFromServer()}
+                  disabled={stickerSync.isSyncing}
+                  className="p-1.5 rounded-lg hover:bg-neutral-800 text-neutral-400 hover:text-white cursor-pointer shrink-0 disabled:opacity-50"
+                  title="Проверить новые стикеры на сервере"
+                >
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 ${stickerSync.isSyncing ? 'animate-spin text-amber-400' : ''}`}
+                  />
+                </button>
               </div>
               <div className="grid grid-cols-4 gap-1.5 max-h-52 overflow-y-auto">
                 {activePack?.stickers.map((s) => (
@@ -656,7 +678,7 @@ export const GlobalChatRoom: React.FC<GlobalChatRoomProps> = ({
                     className="p-1.5 rounded-xl hover:bg-neutral-800 transition flex items-center justify-center cursor-pointer"
                     title={s.id}
                   >
-                    <StickerAsset src={s.url} alt={s.id} className="w-12 h-12" />
+                    <StickerAsset src={s.url} version={s.version} alt={s.id} className="w-12 h-12" />
                   </button>
                 ))}
               </div>

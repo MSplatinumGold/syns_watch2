@@ -21,6 +21,7 @@ import {
   ChevronDown,
   Pin,
   PinOff,
+  RefreshCw,
 } from 'lucide-react';
 import type {
   ChatMessage,
@@ -31,7 +32,11 @@ import type {
 } from '../types/watchparty.ts';
 import type { MechanicsTabId } from '../utils/mechanics.ts';
 import { formatBytes, parseTime } from '../utils/format.ts';
-import { STICKER_PACKS } from '../utils/stickers.ts';
+import {
+  refreshStickerPacksFromServer,
+  useStickerPacks,
+  useStickerSyncState,
+} from '../utils/stickers.ts';
 import {
   compressImageForChat,
   fetchAndCacheChatImage,
@@ -182,9 +187,13 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   onLocalMediaMessageSent,
   onOpenMechanics,
 }) => {
+  const stickerPacks = useStickerPacks();
+  const stickerSync = useStickerSyncState();
   const [text, setText] = useState('');
   const [showStickerPicker, setShowStickerPicker] = useState(false);
-  const [activeStickerPackId, setActiveStickerPackId] = useState<string>(STICKER_PACKS[0].id);
+  const [activeStickerPackId, setActiveStickerPackId] = useState<string>(
+    () => stickerPacks[0]?.id || 'persik'
+  );
   const [pendingFile, setPendingFile] = useState<File | null>(null);
   const [pendingPreviewUrl, setPendingPreviewUrl] = useState<string | null>(null);
   const [isUploadingMedia, setIsUploadingMedia] = useState(false);
@@ -1311,7 +1320,8 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
         {/* Telegram-style Multi-Pack Sticker Picker Popup */}
         {showStickerPicker && (() => {
           const activePack =
-            STICKER_PACKS.find((p) => p.id === activeStickerPackId) || STICKER_PACKS[0];
+            stickerPacks.find((p) => p.id === activeStickerPackId) || stickerPacks[0];
+          if (!activePack) return null;
           return (
             <div
               onClick={(e) => e.stopPropagation()}
@@ -1319,8 +1329,9 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
             >
               {/* Pack Thumbnail Strip (like Telegram) */}
               <div className="px-2 pt-2 pb-1.5 border-b border-neutral-800/90 flex items-center gap-1 overflow-x-auto bg-neutral-950/60">
-                {STICKER_PACKS.map((pack) => {
+                {stickerPacks.map((pack) => {
                   const isActive = pack.id === activePack.id;
+                  const thumb = pack.stickers[0];
                   return (
                     <button
                       key={pack.id}
@@ -1333,18 +1344,21 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                           : 'bg-neutral-900/80 border-transparent hover:bg-neutral-800'
                       }`}
                     >
-                      <StickerAsset
-                        src={pack.stickers[0].url}
-                        alt={pack.name}
-                        className="w-full h-full object-contain"
-                      />
+                      {thumb && (
+                        <StickerAsset
+                          src={thumb.url}
+                          version={thumb.version}
+                          alt={pack.name}
+                          className="w-full h-full object-contain"
+                        />
+                      )}
                     </button>
                   );
                 })}
               </div>
 
               {/* Active Pack Header */}
-              <div className="px-3 py-1.5 border-b border-neutral-800/70 flex items-center justify-between">
+              <div className="px-3 py-1.5 border-b border-neutral-800/70 flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5 min-w-0">
                   <Sticker className="w-3.5 h-3.5 text-amber-400 shrink-0" />
                   <span className="text-xs font-semibold text-neutral-200 truncate">
@@ -1353,15 +1367,35 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                   <span className="text-[10px] text-neutral-500 font-mono tabular-nums shrink-0">
                     {activePack.stickers.length}
                   </span>
+                  {stickerSync.isSyncing && (
+                    <span className="text-[10px] text-amber-400 font-mono tabular-nums shrink-0">
+                      {stickerSync.totalToDownload > 0
+                        ? `${stickerSync.downloadedCount}/${stickerSync.totalToDownload}`
+                        : '...'}
+                    </span>
+                  )}
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setShowStickerPicker(false)}
-                  className="p-1 rounded-lg hover:bg-neutral-800 text-neutral-400 hover:text-white cursor-pointer shrink-0"
-                  title="Закрыть"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => void refreshStickerPacksFromServer()}
+                    disabled={stickerSync.isSyncing}
+                    className="p-1 rounded-lg hover:bg-neutral-800 text-neutral-400 hover:text-white cursor-pointer disabled:opacity-50"
+                    title="Проверить новые стикеры на сервере (скачаются 1 раз в кэш)"
+                  >
+                    <RefreshCw
+                      className={`w-3.5 h-3.5 ${stickerSync.isSyncing ? 'animate-spin text-amber-400' : ''}`}
+                    />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowStickerPicker(false)}
+                    className="p-1 rounded-lg hover:bg-neutral-800 text-neutral-400 hover:text-white cursor-pointer shrink-0"
+                    title="Закрыть"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               </div>
 
               {/* Stickers Grid */}
@@ -1376,6 +1410,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                   >
                     <StickerAsset
                       src={st.url}
+                      version={st.version}
                       alt={st.id}
                       className="w-full h-full object-contain"
                     />
