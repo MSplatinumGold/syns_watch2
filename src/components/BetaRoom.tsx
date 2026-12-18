@@ -3,10 +3,6 @@ import {
   Youtube,
   Plus,
   KeyRound,
-  Copy,
-  Check,
-  QrCode,
-  LogOut,
   Trash2,
   MessageSquare,
   ListVideo,
@@ -24,11 +20,7 @@ import {
   Search,
 } from 'lucide-react';
 import type { ChatReplyRef, YouTubeRoomState } from '../types/watchparty.ts';
-import { copyToClipboard } from '../utils/format.ts';
-import {
-  isDesktopQrSupported,
-  parseInviteInput,
-} from '../utils/serverConfig.ts';
+import { parseInviteInput } from '../utils/serverConfig.ts';
 import { fetchYouTubeMeta, parseYouTubeVideoId } from '../utils/youtube.ts';
 import { YouTubePlayer } from './YouTubePlayer.tsx';
 import {
@@ -49,7 +41,6 @@ interface BetaRoomProps {
   isCreatingRoom?: boolean;
   onCreateRoom: () => void;
   onJoinRoom: (code: string) => void;
-  onLeaveRoom: () => void;
   onAddTrack: (videoId: string, title?: string, author?: string, playNow?: boolean) => void;
   onChangeTrack: (trackIndex: number) => void;
   onDeleteTrack: (trackId: string) => void;
@@ -58,7 +49,6 @@ interface BetaRoomProps {
   onSeek: (targetTime: number) => void;
   onSendChat: (text: string, replyTo?: ChatReplyRef, stickerId?: string) => void;
   onDeleteChat: (messageId: string) => void;
-  onOpenQrInvite?: (code: string) => void;
 }
 
 export const BetaRoom: React.FC<BetaRoomProps> = ({
@@ -71,7 +61,6 @@ export const BetaRoom: React.FC<BetaRoomProps> = ({
   isCreatingRoom = false,
   onCreateRoom,
   onJoinRoom,
-  onLeaveRoom,
   onAddTrack,
   onChangeTrack,
   onDeleteTrack,
@@ -80,11 +69,9 @@ export const BetaRoom: React.FC<BetaRoomProps> = ({
   onSeek,
   onSendChat,
   onDeleteChat,
-  onOpenQrInvite,
 }) => {
   const [codeInput, setCodeInput] = useState('');
   const [codeError, setCodeError] = useState('');
-  const [copiedCode, setCopiedCode] = useState(false);
 
   const [ytUrlInput, setYtUrlInput] = useState('');
   const [ytUrlError, setYtUrlError] = useState('');
@@ -103,7 +90,6 @@ export const BetaRoom: React.FC<BetaRoomProps> = ({
 
   const chatEndRef = useRef<HTMLDivElement>(null);
   const stickerPanelRef = useRef<HTMLDivElement>(null);
-  const canShowDesktopQr = isDesktopQrSupported();
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -131,15 +117,6 @@ export const BetaRoom: React.FC<BetaRoomProps> = ({
     setCodeError('');
     onJoinRoom(digits);
     setCodeInput('');
-  };
-
-  const handleCopyCode = async () => {
-    if (!ytRoomState?.code) return;
-    const ok = await copyToClipboard(ytRoomState.code);
-    if (ok) {
-      setCopiedCode(true);
-      setTimeout(() => setCopiedCode(false), 1800);
-    }
   };
 
   const handleAddYouTubeSubmit = async (e: React.FormEvent) => {
@@ -276,53 +253,11 @@ export const BetaRoom: React.FC<BetaRoomProps> = ({
   const activePack = stickerPacks.find((p) => p.id === activeStickerPackId) || stickerPacks[0];
 
   return (
-    <div className="flex-1 min-h-0 flex flex-col lg:flex-row gap-2.5 md:gap-3 p-2 md:p-3 overflow-hidden">
-      {/* Left/Top: Header + YouTube Stage + Link Bar */}
-      <div className="flex-1 min-w-0 min-h-0 flex flex-col gap-2.5">
-        {/* Room Bar */}
-        <div className="px-3.5 py-2 bg-neutral-900 border border-neutral-800 rounded-2xl flex items-center justify-between gap-2 shrink-0 flex-wrap">
-          <div className="flex items-center gap-2 min-w-0 flex-wrap">
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/35 text-[10px] font-bold uppercase tracking-wider text-amber-300 shrink-0">
-              BETA
-            </span>
-            <h2 className="text-sm font-semibold text-white truncate">YouTube вместе</h2>
-
-            <div className="inline-flex items-center gap-1 bg-neutral-950 border border-neutral-700 rounded-full pl-2.5 pr-1 py-0.5 text-xs font-mono">
-              <span className="text-neutral-400 text-[11px]">Код:</span>
-              <strong className="text-rose-300 tracking-widest tabular-nums">{ytRoomState.code}</strong>
-              <button
-                type="button"
-                onClick={handleCopyCode}
-                className="p-1 rounded-full hover:bg-neutral-800 text-neutral-400 hover:text-white cursor-pointer"
-                title="Скопировать код"
-              >
-                {copiedCode ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
-              </button>
-              {canShowDesktopQr && onOpenQrInvite && (
-                <button
-                  type="button"
-                  onClick={() => onOpenQrInvite(ytRoomState.code)}
-                  className="p-1 rounded-full hover:bg-neutral-800 text-neutral-300 hover:text-white cursor-pointer"
-                  title="Показать QR-код для входа с телефона"
-                >
-                  <QrCode className="w-3.5 h-3.5 text-rose-400" />
-                </button>
-              )}
-            </div>
-          </div>
-
-          <button
-            type="button"
-            onClick={onLeaveRoom}
-            className="min-h-[34px] px-2.5 py-1 rounded-xl bg-neutral-950 hover:bg-neutral-800 border border-neutral-800 text-xs text-neutral-300 hover:text-white flex items-center gap-1.5 cursor-pointer shrink-0 transition"
-          >
-            <LogOut className="w-3.5 h-3.5 text-rose-400" />
-            <span className="hidden sm:inline">Сменить код</span>
-          </button>
-        </div>
-
+    <div className="flex-1 min-h-0 flex flex-col lg:flex-row gap-2 md:gap-3 p-2 md:p-3 overflow-hidden">
+      {/* Left/Top: YouTube Stage + Compact Link Bar */}
+      <div className="shrink-0 lg:shrink lg:flex-1 min-w-0 lg:min-h-0 flex flex-col gap-2">
         {/* YouTube Player Viewport */}
-        <div className="flex-1 min-h-[210px] lg:min-h-0">
+        <div className="w-full aspect-video max-h-[42dvh] lg:max-h-none lg:aspect-auto lg:flex-1 lg:min-h-0">
           <YouTubePlayer
             currentTrack={currentTrack}
             playbackState={ytRoomState.playbackState}
@@ -339,22 +274,23 @@ export const BetaRoom: React.FC<BetaRoomProps> = ({
           />
         </div>
 
-        {/* Quick Link Adder Bar */}
+        {/* Compact Quick Link Adder Bar: icon-only picker + URL input (+ Добавить only when text entered) */}
         <form
           onSubmit={handleAddYouTubeSubmit}
-          className="bg-neutral-900 border border-neutral-800 rounded-2xl p-2 flex flex-col gap-1.5 shrink-0"
+          className="bg-neutral-900 border border-neutral-800 rounded-2xl p-1.5 flex flex-col gap-1 shrink-0"
         >
-          <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
+          <div className="flex items-center gap-1.5">
             <button
               type="button"
               onClick={() => setIsPickerOpen(true)}
               disabled={!isConnected}
-              className="min-h-[40px] px-3.5 rounded-xl bg-gradient-to-r from-rose-600 to-amber-500 hover:from-rose-500 hover:to-amber-400 disabled:opacity-40 text-white text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer shrink-0 shadow-md shadow-rose-600/20"
+              title="Выбрать видео"
+              aria-label="Выбрать видео"
+              className="min-h-[40px] w-10 rounded-xl bg-gradient-to-r from-rose-600 to-amber-500 hover:from-rose-500 hover:to-amber-400 disabled:opacity-40 text-white flex items-center justify-center transition cursor-pointer shrink-0 shadow-md shadow-rose-600/20"
             >
-              <Search className="w-3.5 h-3.5" />
-              <span>Выбрать видео</span>
+              <Search className="w-4 h-4" />
             </button>
-            <div className="relative flex-1 min-w-[160px]">
+            <div className="relative flex-1 min-w-0">
               <Link2 className="w-4 h-4 text-neutral-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
@@ -363,30 +299,32 @@ export const BetaRoom: React.FC<BetaRoomProps> = ({
                   setYtUrlInput(e.target.value);
                   setYtUrlError('');
                 }}
-                placeholder="Или вставьте ссылку на YouTube..."
+                placeholder="Вставьте ссылку на YouTube..."
                 disabled={!isConnected || isAddingTrack}
                 className="w-full min-h-[40px] bg-neutral-950 border border-neutral-800 focus:border-rose-500 rounded-xl pl-9 pr-3 py-1.5 text-xs sm:text-sm text-white placeholder-neutral-500 outline-none transition"
               />
             </div>
-            <button
-              type="submit"
-              disabled={!isConnected || isAddingTrack || !ytUrlInput.trim()}
-              className="min-h-[40px] px-3.5 rounded-xl bg-neutral-800 hover:bg-neutral-700 disabled:opacity-40 border border-neutral-700 text-white text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer shrink-0"
-            >
-              {isAddingTrack ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <Plus className="w-3.5 h-3.5" />
-              )}
-              <span>Добавить</span>
-            </button>
+            {ytUrlInput.trim().length > 0 && (
+              <button
+                type="submit"
+                disabled={!isConnected || isAddingTrack}
+                className="min-h-[40px] px-3 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-40 text-white text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer shrink-0"
+              >
+                {isAddingTrack ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Plus className="w-3.5 h-3.5" />
+                )}
+                <span>Добавить</span>
+              </button>
+            )}
           </div>
           {ytUrlError && <p className="text-[11px] text-rose-400 px-1">{ytUrlError}</p>}
         </form>
       </div>
 
       {/* Right / Bottom Panel: Chat, Playlist, Users */}
-      <aside className="h-[44%] lg:h-full lg:w-[360px] xl:w-[410px] bg-neutral-900 border border-neutral-800 rounded-2xl flex flex-col overflow-hidden shrink-0">
+      <aside className="flex-1 min-h-0 lg:flex-none lg:h-full lg:w-[360px] xl:w-[410px] bg-neutral-900 border border-neutral-800 rounded-2xl flex flex-col overflow-hidden">
         {/* Tabs */}
         <div className="p-1 bg-neutral-950 border-b border-neutral-800 flex items-center gap-1 shrink-0">
           <button

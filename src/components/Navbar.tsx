@@ -48,7 +48,9 @@ interface NavbarProps {
   globalChatUnread?: number;
   pendingP2PIncomingCount?: number;
   globalOnlineCount?: number;
+  ytRoomCode?: string | null;
   ytRoomUserCount?: number;
+  onLeaveYtRoom?: () => void;
   onOpenQrInvite?: (kind: InviteTargetKind, code: string) => void;
   isHost: boolean;
   nickname: string;
@@ -96,7 +98,9 @@ export const Navbar: React.FC<NavbarProps> = ({
   globalChatUnread = 0,
   pendingP2PIncomingCount = 0,
   globalOnlineCount = 0,
+  ytRoomCode = null,
   ytRoomUserCount = 0,
+  onLeaveYtRoom,
   onOpenQrInvite,
   isHost,
   nickname,
@@ -179,6 +183,14 @@ export const Navbar: React.FC<NavbarProps> = ({
   }, [showSettings]);
 
   const handleCopyLink = async () => {
+    if (activeAppTab === 'beta' && ytRoomCode) {
+      const ok = await copyToClipboard(ytRoomCode);
+      if (ok) {
+        setCopied(true);
+        setTimeout(() => setCopied(false), 2000);
+      }
+      return;
+    }
     if (!roomId) return;
     const inviteUrl = buildRoomInviteUrl(roomId);
     const ok = await copyToClipboard(inviteUrl);
@@ -210,36 +222,41 @@ export const Navbar: React.FC<NavbarProps> = ({
 
   const combinedMessengerBadge = globalChatUnread + pendingP2PIncomingCount;
   const canShowDesktopQr = isDesktopQrSupported();
+  const isWatchingActiveRoom =
+    (activeAppTab === 'video' && Boolean(roomId)) ||
+    (activeAppTab === 'beta' && Boolean(ytRoomCode));
 
   const appTabsNav = (
     <nav
       aria-label="Основные разделы"
-      className="flex items-center p-0.5 bg-neutral-900 border border-neutral-800 rounded-xl overflow-x-auto max-w-full"
+      className="flex items-center gap-0.5 p-0.5 bg-neutral-900 border border-neutral-800 rounded-xl max-w-full"
     >
       <button
         type="button"
         onClick={() => onSelectAppTab('video')}
-        className={`min-h-[34px] px-2.5 sm:px-3 py-1 rounded-lg text-[11px] sm:text-xs font-semibold transition cursor-pointer flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+        title="Просмотр видео"
+        aria-label="Просмотр видео"
+        className={`min-h-[34px] px-3 py-1 rounded-lg text-xs font-semibold transition cursor-pointer flex items-center justify-center shrink-0 ${
           activeAppTab === 'video'
             ? 'bg-neutral-800 text-white shadow'
             : 'text-neutral-400 hover:text-white'
         }`}
       >
-        <Film className={`w-3.5 h-3.5 shrink-0 ${activeAppTab === 'video' ? 'text-rose-400' : ''}`} />
-        <span>Просмотр видео</span>
+        <Film className={`w-4 h-4 shrink-0 ${activeAppTab === 'video' ? 'text-rose-400' : ''}`} />
       </button>
 
       <button
         type="button"
         onClick={() => onSelectAppTab('chat')}
-        className={`min-h-[34px] px-2.5 sm:px-3 py-1 rounded-lg text-[11px] sm:text-xs font-semibold transition cursor-pointer flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+        title="Чат и медиа"
+        aria-label="Чат и медиа"
+        className={`min-h-[34px] px-3 py-1 rounded-lg text-xs font-semibold transition cursor-pointer flex items-center justify-center gap-1 shrink-0 ${
           activeAppTab === 'chat'
             ? 'bg-neutral-800 text-white shadow'
             : 'text-neutral-400 hover:text-white'
         }`}
       >
-        <MessageSquare className={`w-3.5 h-3.5 shrink-0 ${activeAppTab === 'chat' ? 'text-rose-400' : ''}`} />
-        <span>Чат и медиа</span>
+        <MessageSquare className={`w-4 h-4 shrink-0 ${activeAppTab === 'chat' ? 'text-rose-400' : ''}`} />
         {combinedMessengerBadge > 0 && activeAppTab !== 'chat' && (
           <span className="px-1.5 py-0.2 rounded-full bg-rose-600 text-white text-[10px] font-bold tabular-nums">
             {combinedMessengerBadge > 99 ? '99+' : combinedMessengerBadge}
@@ -250,15 +267,16 @@ export const Navbar: React.FC<NavbarProps> = ({
       <button
         type="button"
         onClick={() => onSelectAppTab('beta')}
-        className={`min-h-[34px] px-2.5 sm:px-3 py-1 rounded-lg text-[11px] sm:text-xs font-semibold transition cursor-pointer flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+        title="Бета режим — YouTube"
+        aria-label="Бета режим"
+        className={`min-h-[34px] px-2.5 py-1 rounded-lg text-xs font-semibold transition cursor-pointer flex items-center justify-center gap-1.5 shrink-0 ${
           activeAppTab === 'beta'
             ? 'bg-neutral-800 text-white shadow'
             : 'text-neutral-400 hover:text-white'
         }`}
       >
-        <Sparkles className={`w-3.5 h-3.5 shrink-0 ${activeAppTab === 'beta' ? 'text-amber-400' : ''}`} />
-        <span>Бета режим</span>
-        <span className="px-1 py-0.2 rounded border border-amber-500/35 bg-amber-500/15 text-[9px] font-bold tracking-wider text-amber-300">
+        <Sparkles className={`w-4 h-4 shrink-0 ${activeAppTab === 'beta' ? 'text-amber-400' : ''}`} />
+        <span className="px-1.5 py-0.5 rounded border border-amber-500/35 bg-amber-500/15 text-[9px] font-bold tracking-wider text-amber-300 leading-none">
           BETA
         </span>
       </button>
@@ -307,20 +325,37 @@ export const Navbar: React.FC<NavbarProps> = ({
           ) : (
             <div className="flex items-center gap-1.5 px-2 py-1 rounded-lg bg-neutral-900/70 border border-neutral-800/80 text-xs font-semibold text-neutral-200 whitespace-nowrap">
               <span className={`w-2 h-2 rounded-full shrink-0 ${isConnected ? 'bg-rose-500' : 'bg-neutral-500'}`} />
-              <span className={roomId ? 'hidden sm:inline' : ''}>SyncWatch</span>
+              <span className={roomId || (activeAppTab === 'beta' && ytRoomCode) ? 'hidden sm:inline' : ''}>SyncWatch</span>
             </div>
           )}
         </div>
 
-        {/* Center on desktop: 3 Top App Room Tabs */}
-        <div className="hidden md:flex items-center justify-center min-w-0">
-          {appTabsNav}
-        </div>
+        {/* Center on desktop: 3 Top App Room Tabs (hidden while watching inside a video/YouTube room) */}
+        {!isWatchingActiveRoom && (
+          <div className="hidden md:flex items-center justify-center min-w-0">
+            {appTabsNav}
+          </div>
+        )}
 
-        {/* Mobile quick Room ID pill (4-digit code or LAN Wi-Fi badge) + Draw checkbox */}
-        {roomId && (
+        {/* Mobile quick Room ID pill (Video room OR YouTube Beta 4-digit code) + Draw checkbox */}
+        {((activeAppTab === 'video' && roomId) || (activeAppTab === 'beta' && ytRoomCode)) && (
           <div className="flex md:hidden items-center gap-1.5 min-w-0">
-            {roomId.startsWith('lan-') ? (
+            {activeAppTab === 'beta' && ytRoomCode ? (
+              <div className="flex items-center bg-neutral-900 border border-neutral-800 rounded-full pl-2.5 pr-1 py-0.5 min-w-0">
+                <div className="flex items-center gap-1.5 text-xs font-mono text-neutral-300">
+                  <Radio className={`w-3 h-3 shrink-0 ${isConnected ? 'text-rose-500 animate-pulse' : 'text-neutral-500'}`} />
+                  <strong className="text-white tracking-wider uppercase text-[11px] tabular-nums">{ytRoomCode}</strong>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleCopyLink}
+                  className="ml-1 p-1 rounded-full hover:bg-neutral-800 text-neutral-400 hover:text-white transition cursor-pointer"
+                  title="Скопировать код комнаты"
+                >
+                  {copied ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                </button>
+              </div>
+            ) : roomId?.startsWith('lan-') ? (
               <div className="flex items-center gap-1.5 bg-neutral-900 border border-emerald-500/30 rounded-full px-2.5 py-1 text-[11px] font-medium text-emerald-200 min-w-0">
                 <Wifi className={`w-3 h-3 shrink-0 ${isConnected ? 'text-emerald-400' : 'text-neutral-500'}`} />
                 <span className="truncate">Wi-Fi</span>
@@ -341,7 +376,7 @@ export const Navbar: React.FC<NavbarProps> = ({
               </div>
             )}
 
-            {onToggleVideoDraw && (
+            {activeAppTab === 'video' && roomId && onToggleVideoDraw && (
               <label
                 className={`flex items-center gap-1 px-2 py-1 rounded-full border text-[11px] font-medium cursor-pointer select-none transition shrink-0 ${
                   videoDrawEnabled
@@ -366,11 +401,36 @@ export const Navbar: React.FC<NavbarProps> = ({
           </div>
         )}
 
-        {/* Right: Room ID (desktop), Draw checkbox, Online Count, Speedtest & Settings Menu */}
+        {/* Right: Room ID (desktop), Draw checkbox, Online Count, Settings Menu */}
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-          {roomId && (
+          {((activeAppTab === 'video' && roomId) || (activeAppTab === 'beta' && ytRoomCode)) && (
             <div className="hidden md:flex items-center gap-1.5">
-              {roomId.startsWith('lan-') ? (
+              {activeAppTab === 'beta' && ytRoomCode ? (
+                <div className="flex items-center bg-neutral-900 border border-neutral-800 rounded-full pl-2.5 pr-1 py-1">
+                  <div className="flex items-center gap-1.5 text-xs font-mono text-neutral-300">
+                    <Radio className={`w-3 h-3 shrink-0 ${isConnected ? 'text-rose-500 animate-pulse' : 'text-neutral-500'}`} />
+                    <strong className="text-white tracking-wider uppercase text-xs tabular-nums">{ytRoomCode}</strong>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleCopyLink}
+                    className="ml-1 p-1 rounded-full hover:bg-neutral-800 text-neutral-400 hover:text-white transition cursor-pointer"
+                    title="Скопировать код комнаты"
+                  >
+                    {copied ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                  </button>
+                  {canShowDesktopQr && onOpenQrInvite && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenQrInvite('beta', ytRoomCode)}
+                      className="p-1 rounded-full hover:bg-neutral-800 text-neutral-300 hover:text-white transition cursor-pointer"
+                      title="Показать QR-код для входа с телефона"
+                    >
+                      <QrCode className="w-3.5 h-3.5 text-rose-400" />
+                    </button>
+                  )}
+                </div>
+              ) : roomId?.startsWith('lan-') ? (
                 <div
                   className="flex items-center gap-1.5 bg-neutral-900 border border-emerald-500/30 rounded-full px-3 py-1 text-xs font-medium text-emerald-200"
                   title="Локальная сеть без кода"
@@ -378,7 +438,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                   <Wifi className={`w-3.5 h-3.5 shrink-0 ${isConnected ? 'text-emerald-400' : 'text-neutral-500'}`} />
                   <span>Локальная сеть</span>
                 </div>
-              ) : (
+              ) : roomId ? (
                 <div className="flex items-center bg-neutral-900 border border-neutral-800 rounded-full pl-2.5 pr-1 py-1">
                   <div className="flex items-center gap-1.5 text-xs font-mono text-neutral-300">
                     <Radio className={`w-3 h-3 shrink-0 ${isConnected ? 'text-rose-500 animate-pulse' : 'text-neutral-500'}`} />
@@ -402,9 +462,9 @@ export const Navbar: React.FC<NavbarProps> = ({
                     </button>
                   )}
                 </div>
-              )}
+              ) : null}
 
-              {onToggleVideoDraw && (
+              {activeAppTab === 'video' && roomId && onToggleVideoDraw && (
                 <label
                   className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-xs font-medium cursor-pointer select-none transition shrink-0 ${
                     videoDrawEnabled
@@ -1002,6 +1062,22 @@ export const Navbar: React.FC<NavbarProps> = ({
               </div>
               )}
 
+              {ytRoomCode && onLeaveYtRoom && (
+                <div className="pt-2 border-t border-neutral-800">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowSettings(false);
+                      onLeaveYtRoom();
+                    }}
+                    className="w-full py-2 px-3 rounded-xl bg-neutral-800 hover:bg-neutral-700 text-neutral-200 hover:text-white text-xs font-semibold transition cursor-pointer flex items-center justify-center gap-2"
+                  >
+                    <LogOut className="w-3.5 h-3.5 text-rose-400" />
+                    <span>Выйти из YouTube-комнаты</span>
+                  </button>
+                </div>
+              )}
+
               {roomId && (
                 <div className="pt-2 border-t border-neutral-800 space-y-2">
                   {/* Leave Room (available for any user) */}
@@ -1130,10 +1206,12 @@ export const Navbar: React.FC<NavbarProps> = ({
         </div>
       </div>
 
-      {/* Mobile Bottom Tier inside Header: 3 App Room Tabs */}
-      <div className="md:hidden pb-1.5 flex items-center justify-center">
-        {appTabsNav}
-      </div>
+      {/* Mobile Bottom Tier inside Header: 3 App Room Tabs (hidden while watching inside a video/YouTube room) */}
+      {!isWatchingActiveRoom && (
+        <div className="md:hidden pb-1.5 flex items-center justify-center">
+          {appTabsNav}
+        </div>
+      )}
     </header>
   );
 };

@@ -6,7 +6,6 @@ import path from 'path';
 import fs from 'fs';
 import fsPromises from 'fs/promises';
 import multer from 'multer';
-import cookieParser from 'cookie-parser';
 import { v4 as uuidv4 } from 'uuid';
 import { fileURLToPath } from 'url';
 import crypto from 'crypto';
@@ -993,7 +992,6 @@ app.use((req, res, next) => {
 });
 
 app.use(express.json());
-app.use(cookieParser());
 registerYouTubeAuthAndBrowseRoutes(app);
 
 // Track rooms per creator IP (FIFO limit: max 10 rooms per IP)
@@ -4522,11 +4520,7 @@ async function startServer() {
     app.use((req, res, next) => {
       if (req.method !== 'GET' && req.method !== 'HEAD') return next();
       const reqPath = req.path === '/' ? '/index.html' : req.path;
-      if (
-        reqPath.startsWith('/api/') ||
-        reqPath.startsWith('/socket.io/') ||
-        reqPath.startsWith('/auth/')
-      ) {
+      if (reqPath.startsWith('/api/') || reqPath.startsWith('/socket.io/')) {
         return next();
       }
 

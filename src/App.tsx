@@ -2542,7 +2542,9 @@ export default function App() {
         globalChatUnread={globalChatUnread}
         pendingP2PIncomingCount={globalP2PPendingCount}
         globalOnlineCount={onlineAppUsers.length}
+        ytRoomCode={ytRoomState?.code || null}
         ytRoomUserCount={ytRoomState?.users.length || 0}
+        onLeaveYtRoom={handleLeaveYtRoom}
         onOpenQrInvite={handleOpenQrInvite}
         isHost={isHost}
         nickname={nickname}
@@ -2864,7 +2866,6 @@ export default function App() {
             isCreatingRoom={isCreatingYtRoom}
             onCreateRoom={handleCreateYtRoom}
             onJoinRoom={handleJoinYtRoom}
-            onLeaveRoom={handleLeaveYtRoom}
             onAddTrack={handleAddYtTrack}
             onChangeTrack={handleChangeYtTrack}
             onDeleteTrack={handleDeleteYtTrack}
@@ -2873,7 +2874,6 @@ export default function App() {
             onSeek={handleYtSeek}
             onSendChat={handleYtSendChat}
             onDeleteChat={handleYtDeleteChat}
-            onOpenQrInvite={(code) => handleOpenQrInvite('beta', code)}
           />
         ) : (
           InlineNicknameCard

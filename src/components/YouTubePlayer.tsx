@@ -1,13 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
-  Gauge,
   Loader2,
-  Pause,
   Play,
-  RefreshCw,
-  RotateCcw,
-  RotateCw,
   Search,
   Youtube,
 } from 'lucide-react';
@@ -723,32 +718,16 @@ export const YouTubePlayer: React.FC<YouTubePlayerProps> = ({
     }
   };
 
-  const handleJumpBy = (deltaSec: number) => {
-    const player = playerRef.current;
-    const base =
-      player && isPlayerReadyRef.current ? player.getCurrentTime() : localTime;
-    const target = Math.max(
-      0,
-      localDuration > 0 ? Math.min(localDuration, base + deltaSec) : base + deltaSec
-    );
-    emitUserSeek(target);
-    if (player && isPlayerReadyRef.current) {
-      try {
-        player.seekTo(target, true);
-      } catch {}
-    }
-  };
-
   if (!currentTrack) {
     return (
-      <div className="w-full h-full min-h-[210px] rounded-2xl bg-neutral-900 border border-neutral-800 flex flex-col items-center justify-center p-6 text-center gap-3">
+      <div className="w-full h-full min-h-[180px] rounded-2xl bg-neutral-900 border border-neutral-800 flex flex-col items-center justify-center p-4 sm:p-6 text-center gap-2.5">
         <div className="w-12 h-12 rounded-2xl bg-rose-500/15 border border-rose-500/30 flex items-center justify-center">
           <Youtube className="w-6 h-6 text-rose-400" />
         </div>
         <div className="space-y-1 max-w-md">
           <h3 className="text-sm font-semibold text-white">Выберите видео на YouTube</h3>
           <p className="text-xs text-neutral-400 leading-relaxed">
-            Откройте каталог и найдите ролик, войдите в свой YouTube-аккаунт или вставьте ссылку в поле ниже — смотреть и управлять плеером могут все участники.
+            Откройте поиск и выберите ролик или вставьте ссылку в поле ниже — смотреть и управлять плеером могут все участники.
           </p>
         </div>
         {onOpenPicker && (
@@ -768,7 +747,7 @@ export const YouTubePlayer: React.FC<YouTubePlayerProps> = ({
   const displayedTime = sliderDraftTime !== null ? sliderDraftTime : localTime;
 
   return (
-    <div className="relative w-full h-full min-h-[210px] rounded-2xl bg-black border border-neutral-800 overflow-hidden flex flex-col">
+    <div className="relative w-full h-full min-h-[180px] rounded-2xl bg-black border border-neutral-800 overflow-hidden flex flex-col">
       {/* Embedded YouTube IFrame Mount */}
       <div ref={hostContainerRef} className="w-full flex-1 min-h-0 bg-black" />
 
@@ -813,139 +792,49 @@ export const YouTubePlayer: React.FC<YouTubePlayerProps> = ({
         </div>
       )}
 
-      {/* Synchronized Timeline Scrubber + Quick Controls Strip */}
-      <div className="px-3 py-2 bg-neutral-950 border-t border-neutral-800/90 flex flex-col gap-1.5 text-[11px] shrink-0">
-        {localDuration > 0 && (
-          <div className="flex items-center gap-2">
-            <span className="font-mono tabular-nums text-[11px] text-neutral-300 shrink-0">
-              {formatTime(displayedTime)}
-            </span>
-            <input
-              type="range"
-              min={0}
-              max={Math.max(1, Math.floor(localDuration))}
-              step={1}
-              value={Math.min(Math.floor(localDuration), Math.floor(displayedTime))}
-              onPointerDown={() => {
-                isScrubbingSliderRef.current = true;
-              }}
-              onChange={(e) => {
-                const v = Number(e.target.value);
-                isScrubbingSliderRef.current = true;
-                setSliderDraftTime(v);
-              }}
-              onPointerUp={(e) => {
+      {/* Synchronized Timeline Scrubber Only */}
+      {localDuration > 0 && (
+        <div className="px-3 py-2 bg-neutral-950 border-t border-neutral-800/90 flex items-center gap-2 text-[11px] shrink-0">
+          <span className="font-mono tabular-nums text-[11px] text-neutral-300 shrink-0">
+            {formatTime(displayedTime)}
+          </span>
+          <input
+            type="range"
+            min={0}
+            max={Math.max(1, Math.floor(localDuration))}
+            step={1}
+            value={Math.min(Math.floor(localDuration), Math.floor(displayedTime))}
+            onPointerDown={() => {
+              isScrubbingSliderRef.current = true;
+            }}
+            onChange={(e) => {
+              const v = Number(e.target.value);
+              isScrubbingSliderRef.current = true;
+              setSliderDraftTime(v);
+            }}
+            onPointerUp={(e) => {
+              const v = Number((e.target as HTMLInputElement).value);
+              handleCommitSliderSeek(v);
+            }}
+            onPointerCancel={(e) => {
+              const v = Number((e.target as HTMLInputElement).value);
+              handleCommitSliderSeek(v);
+            }}
+            onKeyUp={(e) => {
+              if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
                 const v = Number((e.target as HTMLInputElement).value);
+                isScrubbingSliderRef.current = true;
                 handleCommitSliderSeek(v);
-              }}
-              onPointerCancel={(e) => {
-                const v = Number((e.target as HTMLInputElement).value);
-                handleCommitSliderSeek(v);
-              }}
-              onKeyUp={(e) => {
-                if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-                  const v = Number((e.target as HTMLInputElement).value);
-                  isScrubbingSliderRef.current = true;
-                  handleCommitSliderSeek(v);
-                }
-              }}
-              className="flex-1 min-w-0 h-1.5 accent-rose-500 cursor-pointer"
-              aria-label="Перемотка видео"
-            />
-            <span className="font-mono tabular-nums text-[11px] text-neutral-500 shrink-0">
-              {formatTime(localDuration)}
-            </span>
-          </div>
-        )}
-
-        <div className="flex items-center justify-between gap-2 flex-wrap">
-          <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
-            <button
-              type="button"
-              onClick={() => {
-                const player = playerRef.current;
-                const t =
-                  player && isPlayerReadyRef.current
-                    ? player.getCurrentTime()
-                    : computeExpectedTime();
-                clearPauseDebounce();
-                if (playbackState.isPlaying) {
-                  onPause(t);
-                } else {
-                  onPlay(t);
-                }
-              }}
-              className="min-h-[30px] px-2.5 py-1 rounded-lg bg-neutral-900 hover:bg-neutral-800 border border-neutral-800 text-white font-medium flex items-center gap-1.5 cursor-pointer shrink-0 transition"
-            >
-              {playbackState.isPlaying ? (
-                <>
-                  <Pause className="w-3 h-3 text-rose-400" />
-                  <span>Пауза</span>
-                </>
-              ) : (
-                <>
-                  <Play className="w-3 h-3 text-emerald-400 fill-emerald-400" />
-                  <span>Смотреть</span>
-                </>
-              )}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => handleJumpBy(-10)}
-              className="min-h-[30px] px-2 py-1 rounded-lg bg-neutral-900 hover:bg-neutral-800 border border-neutral-800 text-neutral-300 hover:text-white flex items-center gap-1 cursor-pointer shrink-0 transition"
-              title="Назад на 10 секунд"
-            >
-              <RotateCcw className="w-3 h-3" />
-              <span>-10с</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => handleJumpBy(10)}
-              className="min-h-[30px] px-2 py-1 rounded-lg bg-neutral-900 hover:bg-neutral-800 border border-neutral-800 text-neutral-300 hover:text-white flex items-center gap-1 cursor-pointer shrink-0 transition"
-              title="Вперёд на 10 секунд"
-            >
-              <RotateCw className="w-3 h-3" />
-              <span>+10с</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={handleManualSyncTap}
-              className="min-h-[30px] px-2.5 py-1 rounded-lg bg-neutral-900 hover:bg-neutral-800 border border-neutral-800 text-neutral-300 hover:text-white flex items-center gap-1 cursor-pointer shrink-0 transition"
-              title="Принудительно синхронизировать с комнатой"
-            >
-              <RefreshCw className="w-3 h-3 text-sky-400" />
-              <span className="hidden sm:inline">Синхронизировать</span>
-            </button>
-          </div>
-
-          <div className="flex items-center gap-2 text-neutral-400 font-mono tabular-nums">
-            {Math.abs(syncRate - 1) > 0.02 && (
-              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-amber-300 font-semibold">
-                <Gauge className="w-3 h-3" />
-                <span>{syncRate}x догон</span>
-              </span>
-            )}
-            <span
-              className={
-                Math.abs(driftSec) <= 0.8
-                  ? 'text-emerald-400'
-                  : Math.abs(driftSec) <= 2.8
-                  ? 'text-amber-300'
-                  : 'text-rose-400'
               }
-            >
-              {playbackState.isPlaying
-                ? Math.abs(driftSec) <= 0.5
-                  ? 'Синхронно'
-                  : `Сдвиг ${driftSec > 0 ? `+${driftSec}` : driftSec}с`
-                : 'На паузе'}
-            </span>
-          </div>
+            }}
+            className="flex-1 min-w-0 h-1.5 accent-rose-500 cursor-pointer"
+            aria-label="Перемотка видео"
+          />
+          <span className="font-mono tabular-nums text-[11px] text-neutral-500 shrink-0">
+            {formatTime(localDuration)}
+          </span>
         </div>
-      </div>
+      )}
     </div>
   );
 };

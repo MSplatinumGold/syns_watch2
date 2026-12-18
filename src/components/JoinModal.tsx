@@ -1,9 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import {
   Play,
-  Server,
-  ChevronDown,
-  ChevronUp,
   Globe,
   Wifi,
   Search,
@@ -22,7 +19,6 @@ import {
   setLanServerUrl,
   scanLocalNetworkServers,
 } from '../utils/serverConfig.ts';
-import { ServerConfigPanel } from './ServerConfigPanel.tsx';
 
 interface JoinModalProps {
   initialRoomId?: string;
@@ -65,12 +61,6 @@ export const JoinModal: React.FC<JoinModalProps> = ({
   const [nickname, setNickname] = useState(initialNickname);
   const [roomId, setRoomId] = useState(initialRoomId || '');
   const [error, setError] = useState('');
-  const [showServerPanel, setShowServerPanel] = useState(
-    () =>
-      serverConfig.networkMode === 'host' &&
-      serverConfig.isNativeApp &&
-      !serverConfig.activeServerUrl
-  );
 
   // LAN mode state
   const [lanIpInput, setLanIpInput] = useState(serverConfig.lanServerUrl || '');
@@ -175,8 +165,7 @@ export const JoinModal: React.FC<JoinModalProps> = ({
     }
 
     if (serverConfig.isNativeApp && !serverConfig.activeServerUrl) {
-      setError('Сначала укажите адрес Render-сервера или локального хоста');
-      if (serverConfig.networkMode === 'host') setShowServerPanel(true);
+      setError('Сначала укажите адрес сервера в настройках (значок шестерёнки сверху)');
       return;
     }
 
@@ -210,40 +199,44 @@ export const JoinModal: React.FC<JoinModalProps> = ({
           <div className="absolute -top-24 -left-24 w-48 h-48 bg-rose-600/20 rounded-full blur-3xl pointer-events-none" />
           <div className="absolute -bottom-24 -right-24 w-48 h-48 bg-amber-500/20 rounded-full blur-3xl pointer-events-none" />
 
-          {/* Connection Mode Switcher: Host (Internet) vs Local Network (Wi-Fi) */}
+          {/* Connection Mode Switcher: Active mode is expanded primary button, inactive mode is compact icon-only */}
           <div className="relative mb-4">
-            <div className="flex p-1 bg-neutral-950 rounded-xl border border-neutral-800">
+            <div className="flex items-center gap-1 p-1 bg-neutral-950 rounded-xl border border-neutral-800">
               <button
                 type="button"
                 onClick={() => handleSelectNetworkMode('host')}
-                className={`flex-1 min-h-[40px] py-1.5 px-2 text-xs font-semibold rounded-lg transition cursor-pointer flex items-center justify-center gap-1.5 whitespace-nowrap ${
+                title="Через хост"
+                aria-label="Через хост"
+                className={`min-h-[40px] py-1.5 text-xs font-semibold rounded-lg transition cursor-pointer flex items-center justify-center gap-1.5 whitespace-nowrap ${
                   serverConfig.networkMode === 'host'
-                    ? 'bg-neutral-800 text-white shadow'
-                    : 'text-neutral-400 hover:text-white'
+                    ? 'flex-1 px-3 bg-neutral-800 text-white shadow'
+                    : 'w-11 px-0 text-neutral-400 hover:text-white shrink-0'
                 }`}
               >
                 <Globe
-                  className={`w-3.5 h-3.5 shrink-0 ${
+                  className={`w-4 h-4 shrink-0 ${
                     serverConfig.networkMode === 'host' ? 'text-rose-400' : ''
                   }`}
                 />
-                <span>Через хост</span>
+                {serverConfig.networkMode === 'host' && <span>Через хост</span>}
               </button>
               <button
                 type="button"
                 onClick={() => handleSelectNetworkMode('lan')}
-                className={`flex-1 min-h-[40px] py-1.5 px-2 text-xs font-semibold rounded-lg transition cursor-pointer flex items-center justify-center gap-1.5 whitespace-nowrap ${
+                title="В локальной сети"
+                aria-label="В локальной сети"
+                className={`min-h-[40px] py-1.5 text-xs font-semibold rounded-lg transition cursor-pointer flex items-center justify-center gap-1.5 whitespace-nowrap ${
                   serverConfig.networkMode === 'lan'
-                    ? 'bg-neutral-800 text-white shadow'
-                    : 'text-neutral-400 hover:text-white'
+                    ? 'flex-1 px-3 bg-neutral-800 text-white shadow'
+                    : 'w-11 px-0 text-neutral-400 hover:text-white shrink-0'
                 }`}
               >
                 <Wifi
-                  className={`w-3.5 h-3.5 shrink-0 ${
+                  className={`w-4 h-4 shrink-0 ${
                     serverConfig.networkMode === 'lan' ? 'text-emerald-400' : ''
                   }`}
                 />
-                <span>В локальной сети</span>
+                {serverConfig.networkMode === 'lan' && <span>В локальной сети</span>}
               </button>
             </div>
           </div>
@@ -542,44 +535,6 @@ export const JoinModal: React.FC<JoinModalProps> = ({
               )}
             </button>
           </form>
-
-          {/* Host Server & Beacon Configuration Drawer (in Host mode) */}
-          {serverConfig.networkMode === 'host' && (
-            <div className="relative mt-4 pt-3 border-t border-neutral-800/80">
-              <button
-                type="button"
-                onClick={() => setShowServerPanel((prev) => !prev)}
-                className="w-full min-h-[44px] px-3 py-2 rounded-xl bg-neutral-950/75 hover:bg-neutral-800/80 border border-neutral-800 flex items-center justify-between gap-2 text-left transition cursor-pointer"
-              >
-                <div className="flex items-center gap-2 min-w-0">
-                  <Server className="w-4 h-4 text-rose-400 shrink-0" />
-                  <div className="min-w-0">
-                    <div className="text-xs font-medium text-neutral-200 leading-tight">
-                      Хост-сервер (Render) и маяк
-                    </div>
-                    <div className="text-[11px] font-mono text-neutral-400 truncate mt-0.5">
-                      {serverConfig.activeServerUrl
-                        ? serverConfig.activeServerUrl.replace(/^https?:\/\//, '')
-                        : serverConfig.isNativeApp
-                        ? 'Не настроен (нажмите для выбора)'
-                        : 'Текущий сайт'}
-                    </div>
-                  </div>
-                </div>
-                {showServerPanel ? (
-                  <ChevronUp className="w-4 h-4 text-neutral-400 shrink-0" />
-                ) : (
-                  <ChevronDown className="w-4 h-4 text-neutral-400 shrink-0" />
-                )}
-              </button>
-
-              {showServerPanel && (
-                <div className="mt-3 p-3 rounded-2xl bg-neutral-950/70 border border-neutral-800">
-                  <ServerConfigPanel serverConfig={serverConfig} />
-                </div>
-              )}
-            </div>
-          )}
         </div>
       </div>
     </div>
