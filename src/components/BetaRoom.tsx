@@ -18,11 +18,21 @@ import {
   Loader2,
   Link2,
   Search,
+  Shield,
+  ShieldCheck,
 } from 'lucide-react';
 import type { ChatReplyRef, YouTubeRoomState } from '../types/watchparty.ts';
 import { parseInviteInput } from '../utils/serverConfig.ts';
 import { fetchYouTubeMeta, parseYouTubeVideoId } from '../utils/youtube.ts';
+import {
+  getEffectiveYouTubeBypassStrategy,
+  getYouTubeBypassConfig,
+  getYouTubeStrategyShortLabel,
+  subscribeYouTubeBypassConfig,
+  type YouTubeBypassConfig,
+} from '../utils/youtubeBypass.ts';
 import { YouTubePlayer } from './YouTubePlayer.tsx';
+import { YouTubeBypassModal } from './YouTubeBypassModal.tsx';
 import {
   refreshStickerPacksFromServer,
   useStickerPacks,
@@ -77,6 +87,10 @@ export const BetaRoom: React.FC<BetaRoomProps> = ({
   const [ytUrlError, setYtUrlError] = useState('');
   const [isAddingTrack, setIsAddingTrack] = useState(false);
   const [isPickerOpen, setIsPickerOpen] = useState(false);
+  const [isBypassModalOpen, setIsBypassModalOpen] = useState(false);
+  const [bypassConfig, setBypassConfig] = useState<YouTubeBypassConfig>(() =>
+    getYouTubeBypassConfig()
+  );
 
   const [sideTab, setSideTab] = useState<'chat' | 'playlist' | 'users'>('chat');
   const [chatInput, setChatInput] = useState('');
@@ -90,6 +104,10 @@ export const BetaRoom: React.FC<BetaRoomProps> = ({
 
   const chatEndRef = useRef<HTMLDivElement>(null);
   const stickerPanelRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    return subscribeYouTubeBypassConfig((cfg) => setBypassConfig(cfg));
+  }, []);
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -159,6 +177,9 @@ export const BetaRoom: React.FC<BetaRoomProps> = ({
 
   const formatTimeLabel = (ts: number) =>
     new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+  const effectiveBypassStrategy = getEffectiveYouTubeBypassStrategy(bypassConfig);
+  const bypassShortLabel = getYouTubeStrategyShortLabel(effectiveBypassStrategy);
 
   // Entry Screen (when no YouTube Beta room joined yet)
   if (!ytRoomState) {
@@ -244,7 +265,35 @@ export const BetaRoom: React.FC<BetaRoomProps> = ({
             </div>
             {codeError && <p className="text-xs text-rose-400">{codeError}</p>}
           </form>
+
+          <button
+            type="button"
+            onClick={() => setIsBypassModalOpen(true)}
+            className={`w-full min-h-[42px] px-3.5 py-2 rounded-xl border text-xs font-medium flex items-center justify-between gap-2 transition cursor-pointer ${
+              bypassConfig.enabled
+                ? 'bg-emerald-500/12 border-emerald-500/40 text-emerald-200 hover:bg-emerald-500/18'
+                : 'bg-neutral-950/80 border-neutral-800 text-neutral-300 hover:border-neutral-700 hover:text-white'
+            }`}
+          >
+            <span className="flex items-center gap-2 min-w-0">
+              {bypassConfig.enabled ? (
+                <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+              ) : (
+                <Shield className="w-4 h-4 text-neutral-400 shrink-0" />
+              )}
+              <span className="truncate">Обход YouTube (тест и GitHub без админа)</span>
+            </span>
+            <span className="px-2 py-0.5 rounded-md bg-neutral-900 border border-neutral-800 text-[10px] font-semibold shrink-0">
+              {bypassShortLabel}
+            </span>
+          </button>
         </div>
+
+        <YouTubeBypassModal
+          isOpen={isBypassModalOpen}
+          onClose={() => setIsBypassModalOpen(false)}
+          config={bypassConfig}
+        />
       </div>
     );
   }
@@ -262,6 +311,9 @@ export const BetaRoom: React.FC<BetaRoomProps> = ({
             currentTrack={currentTrack}
             playbackState={ytRoomState.playbackState}
             clockOffsetMs={clockOffsetMs}
+            bypassStrategy={effectiveBypassStrategy}
+            customRelayUrl={bypassConfig.customRelayUrl}
+            onOpenBypassModal={() => setIsBypassModalOpen(true)}
             onPlay={onPlay}
             onPause={onPause}
             onSeek={onSeek}
@@ -274,7 +326,7 @@ export const BetaRoom: React.FC<BetaRoomProps> = ({
           />
         </div>
 
-        {/* Compact Quick Link Adder Bar: icon-only picker + URL input (+ Добавить only when text entered) */}
+        {/* Compact Quick Link Adder Bar: icon-only picker + bypass shield + URL input (+ Добавить only when text entered) */}
         <form
           onSubmit={handleAddYouTubeSubmit}
           className="bg-neutral-900 border border-neutral-800 rounded-2xl p-1.5 flex flex-col gap-1 shrink-0"
@@ -289,6 +341,23 @@ export const BetaRoom: React.FC<BetaRoomProps> = ({
               className="min-h-[40px] w-10 rounded-xl bg-gradient-to-r from-rose-600 to-amber-500 hover:from-rose-500 hover:to-amber-400 disabled:opacity-40 text-white flex items-center justify-center transition cursor-pointer shrink-0 shadow-md shadow-rose-600/20"
             >
               <Search className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsBypassModalOpen(true)}
+              title={`Обход блокировки YouTube: ${bypassShortLabel}`}
+              aria-label="Обход блокировки YouTube"
+              className={`min-h-[40px] w-10 rounded-xl border flex items-center justify-center transition cursor-pointer shrink-0 ${
+                bypassConfig.enabled
+                  ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-300 hover:bg-emerald-500/25'
+                  : 'bg-neutral-950 border-neutral-800 text-neutral-400 hover:text-white hover:border-neutral-700'
+              }`}
+            >
+              {bypassConfig.enabled ? (
+                <ShieldCheck className="w-4 h-4" />
+              ) : (
+                <Shield className="w-4 h-4" />
+              )}
             </button>
             <div className="relative flex-1 min-w-0">
               <Link2 className="w-4 h-4 text-neutral-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -658,6 +727,13 @@ export const BetaRoom: React.FC<BetaRoomProps> = ({
         onSelectVideo={(video, playNow) =>
           onAddTrack(video.videoId, video.title, video.author, playNow)
         }
+      />
+
+      <YouTubeBypassModal
+        isOpen={isBypassModalOpen}
+        onClose={() => setIsBypassModalOpen(false)}
+        config={bypassConfig}
+        currentVideoId={currentTrack?.videoId}
       />
     </div>
   );

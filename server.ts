@@ -10,6 +10,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { fileURLToPath } from 'url';
 import crypto from 'crypto';
 import { registerYouTubeAuthAndBrowseRoutes } from './server/youtubeAuth.ts';
+import { registerYouTubeProxyRoutes } from './server/youtubeProxy.ts';
 import type {
   AppRoomTab,
   AppUserPresence,
@@ -929,7 +930,11 @@ function classifyHttpTrafficCategory(urlPath: string): TrafficCategoryStats {
   if (urlPath.startsWith('/api/rooms/') && urlPath.includes('/upload')) {
     return trafficCategories.videoUpload;
   }
-  if (urlPath.startsWith('/api/rooms/') && urlPath.includes('/stream/')) {
+  if (
+    (urlPath.startsWith('/api/rooms/') && urlPath.includes('/stream/')) ||
+    urlPath.startsWith('/api/youtube/stream') ||
+    urlPath.startsWith('/api/youtube/hls/')
+  ) {
     return trafficCategories.videoStream;
   }
   if (urlPath.startsWith('/api/global-chat/') || (urlPath.startsWith('/api/rooms/') && urlPath.includes('/chat/'))) {
@@ -993,6 +998,7 @@ app.use((req, res, next) => {
 
 app.use(express.json());
 registerYouTubeAuthAndBrowseRoutes(app);
+registerYouTubeProxyRoutes(app);
 
 // Track rooms per creator IP (FIFO limit: max 10 rooms per IP)
 const ipToRooms = new Map<string, string[]>();
