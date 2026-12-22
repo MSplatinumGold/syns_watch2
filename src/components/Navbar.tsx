@@ -25,8 +25,10 @@ import {
   Server,
   ChevronDown,
   Film,
+  ListVideo,
   Wifi,
   QrCode,
+  Smile,
 } from 'lucide-react';
 import { copyToClipboard } from '../utils/format.ts';
 import { APP_VERSION, CHANGELOG } from '../utils/changelog.ts';
@@ -83,6 +85,16 @@ interface NavbarProps {
   onToggleVideoDraw?: (enabled: boolean) => void;
   videoDrawColor?: string;
   onChangeVideoDrawColor?: (color: string) => void;
+  showQuickEmojis?: boolean;
+  onToggleShowQuickEmojis?: (enabled: boolean) => void;
+  showVideoTabsInNavbar?: boolean;
+  activeVideoTab?: 'chat' | 'playlist' | 'participants';
+  onSelectVideoTab?: (tab: 'chat' | 'playlist' | 'participants') => void;
+  unreadVideoChatCount?: number;
+  activeBetaTab?: 'chat' | 'playlist' | 'users';
+  onSelectBetaTab?: (tab: 'chat' | 'playlist' | 'users') => void;
+  ytPlaylistCount?: number;
+  unreadBetaChatCount?: number;
   chatSoundEnabled?: boolean;
   onToggleChatSound?: (enabled: boolean) => void;
   serverConfig?: ServerConfigSnapshot;
@@ -133,6 +145,16 @@ export const Navbar: React.FC<NavbarProps> = ({
   onToggleVideoDraw,
   videoDrawColor = '#f43f5e',
   onChangeVideoDrawColor,
+  showQuickEmojis = false,
+  onToggleShowQuickEmojis,
+  showVideoTabsInNavbar = false,
+  activeVideoTab = 'chat',
+  onSelectVideoTab,
+  unreadVideoChatCount = 0,
+  activeBetaTab = 'chat',
+  onSelectBetaTab,
+  ytPlaylistCount = 0,
+  unreadBetaChatCount = 0,
   chatSoundEnabled = true,
   onToggleChatSound,
   serverConfig,
@@ -286,130 +308,15 @@ export const Navbar: React.FC<NavbarProps> = ({
   return (
     <header className="pt-[var(--safe-top)] pl-[max(0.625rem,var(--safe-left))] pr-[max(0.625rem,var(--safe-right))] md:pl-[max(1rem,var(--safe-left))] md:pr-[max(1rem,var(--safe-right))] border-b border-neutral-800 bg-neutral-950/90 backdrop-blur-md flex flex-col shrink-0 z-30">
       <div className="h-12 md:h-14 flex items-center justify-between gap-2">
-        {/* Left: Voice toggle (only in active video room) or compact brand label */}
-        <div className="flex items-center gap-2 shrink-0">
-          {roomId && activeAppTab === 'video' && onSwitchVoiceMode ? (
-            <button
-              type="button"
-              onClick={() => onSwitchVoiceMode(voiceMode === 'text' ? 'voice' : 'text')}
-              className={`px-2.5 py-1.5 rounded-lg border text-[11px] sm:text-xs font-medium transition cursor-pointer flex items-center gap-1.5 ${
-                voiceMode === 'voice'
-                  ? 'bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-500/40 text-emerald-300'
-                  : 'bg-neutral-900 hover:bg-neutral-800 border-neutral-800 text-neutral-200 hover:text-white'
-              }`}
-              title={
-                voiceMode === 'text'
-                  ? 'Переключиться в голосовой чат'
-                  : 'Вернуться в текстовый чат (микрофон выключится)'
-              }
-            >
-              {voiceMode === 'text' ? (
-                <>
-                  <Mic className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                  <span className="hidden sm:inline">Голосовой чат</span>
-                </>
-              ) : (
-                <>
-                  <MessageSquare className="w-3.5 h-3.5 text-rose-400 shrink-0" />
-                  <span className="hidden sm:inline">Текстовый чат</span>
-                  {isMicOn && (
-                    <span
-                      className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                        isSelfSpeaking ? 'bg-emerald-400 animate-ping' : 'bg-emerald-400'
-                      }`}
-                    />
-                  )}
-                </>
-              )}
-            </button>
-          ) : (
-            <div className="flex items-center gap-1.5 px-2 py-1 rounded-lg bg-neutral-900/70 border border-neutral-800/80 text-xs font-semibold text-neutral-200 whitespace-nowrap">
-              <span className={`w-2 h-2 rounded-full shrink-0 ${isConnected ? 'bg-rose-500' : 'bg-neutral-500'}`} />
-              <span className={roomId || (activeAppTab === 'beta' && ytRoomCode) ? 'hidden sm:inline' : ''}>SyncWatch</span>
-            </div>
-          )}
-        </div>
-
-        {/* Center on desktop: 3 Top App Room Tabs (hidden while watching inside a video/YouTube room) */}
-        {!isWatchingActiveRoom && (
-          <div className="hidden md:flex items-center justify-center min-w-0">
-            {appTabsNav}
-          </div>
-        )}
-
-        {/* Mobile quick Room ID pill (Video room OR YouTube Beta 4-digit code) + Draw checkbox */}
-        {((activeAppTab === 'video' && roomId) || (activeAppTab === 'beta' && ytRoomCode)) && (
-          <div className="flex md:hidden items-center gap-1.5 min-w-0">
-            {activeAppTab === 'beta' && ytRoomCode ? (
-              <div className="flex items-center bg-neutral-900 border border-neutral-800 rounded-full pl-2.5 pr-1 py-0.5 min-w-0">
-                <div className="flex items-center gap-1.5 text-xs font-mono text-neutral-300">
-                  <Radio className={`w-3 h-3 shrink-0 ${isConnected ? 'text-rose-500 animate-pulse' : 'text-neutral-500'}`} />
-                  <strong className="text-white tracking-wider uppercase text-[11px] tabular-nums">{ytRoomCode}</strong>
-                </div>
-                <button
-                  type="button"
-                  onClick={handleCopyLink}
-                  className="ml-1 p-1 rounded-full hover:bg-neutral-800 text-neutral-400 hover:text-white transition cursor-pointer"
-                  title="Скопировать код комнаты"
-                >
-                  {copied ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
-                </button>
-              </div>
-            ) : roomId?.startsWith('lan-') ? (
-              <div className="flex items-center gap-1.5 bg-neutral-900 border border-emerald-500/30 rounded-full px-2.5 py-1 text-[11px] font-medium text-emerald-200 min-w-0">
-                <Wifi className={`w-3 h-3 shrink-0 ${isConnected ? 'text-emerald-400' : 'text-neutral-500'}`} />
-                <span className="truncate">Wi-Fi</span>
-              </div>
-            ) : (
-              <div className="flex items-center bg-neutral-900 border border-neutral-800 rounded-full pl-2.5 pr-1 py-0.5 min-w-0">
-                <div className="flex items-center gap-1.5 text-xs font-mono text-neutral-300">
-                  <Radio className={`w-3 h-3 shrink-0 ${isConnected ? 'text-rose-500 animate-pulse' : 'text-neutral-500'}`} />
-                  <strong className="text-white tracking-wider uppercase text-[11px]">{roomId}</strong>
-                </div>
-                <button
-                  onClick={handleCopyLink}
-                  className="ml-1 p-1 rounded-full hover:bg-neutral-800 text-neutral-400 hover:text-white transition cursor-pointer"
-                  title="Скопировать ссылку на комнату"
-                >
-                  {copied ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
-                </button>
-              </div>
-            )}
-
-            {activeAppTab === 'video' && roomId && onToggleVideoDraw && (
-              <label
-                className={`flex items-center gap-1 px-2 py-1 rounded-full border text-[11px] font-medium cursor-pointer select-none transition shrink-0 ${
-                  videoDrawEnabled
-                    ? 'bg-rose-500/15 border-rose-500/50 text-white shadow-sm'
-                    : 'bg-neutral-900 hover:bg-neutral-800 border-neutral-800 text-neutral-300'
-                }`}
-                title="Рисовать на видео"
-              >
-                <input
-                  type="checkbox"
-                  checked={videoDrawEnabled}
-                  onChange={(e) => onToggleVideoDraw(e.target.checked)}
-                  className="w-3.5 h-3.5 rounded accent-rose-500 cursor-pointer shrink-0"
-                />
-                <Pencil
-                  className="w-3 h-3 shrink-0"
-                  style={videoDrawEnabled ? { color: videoDrawColor } : undefined}
-                />
-                <span>Рисовать</span>
-              </label>
-            )}
-          </div>
-        )}
-
-        {/* Right: Room ID (desktop), Draw checkbox, Online Count, Settings Menu */}
-        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-          {((activeAppTab === 'video' && roomId) || (activeAppTab === 'beta' && ytRoomCode)) && (
-            <div className="hidden md:flex items-center gap-1.5">
+        {/* Left: Room Code pill when inside an active room (replaces collapsed red dot), otherwise brand badge */}
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 min-w-0">
+          {isWatchingActiveRoom ? (
+            <>
               {activeAppTab === 'beta' && ytRoomCode ? (
-                <div className="flex items-center bg-neutral-900 border border-neutral-800 rounded-full pl-2.5 pr-1 py-1">
+                <div className="flex items-center bg-neutral-900 border border-neutral-800 rounded-full pl-2.5 pr-1 py-0.5 md:py-1 min-w-0">
                   <div className="flex items-center gap-1.5 text-xs font-mono text-neutral-300">
                     <Radio className={`w-3 h-3 shrink-0 ${isConnected ? 'text-rose-500 animate-pulse' : 'text-neutral-500'}`} />
-                    <strong className="text-white tracking-wider uppercase text-xs tabular-nums">{ytRoomCode}</strong>
+                    <strong className="text-white tracking-wider uppercase text-[11px] md:text-xs tabular-nums">{ytRoomCode}</strong>
                   </div>
                   <button
                     type="button"
@@ -423,7 +330,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                     <button
                       type="button"
                       onClick={() => onOpenQrInvite('beta', ytRoomCode)}
-                      className="p-1 rounded-full hover:bg-neutral-800 text-neutral-300 hover:text-white transition cursor-pointer"
+                      className="hidden md:inline-flex p-1 rounded-full hover:bg-neutral-800 text-neutral-300 hover:text-white transition cursor-pointer"
                       title="Показать QR-код для входа с телефона"
                     >
                       <QrCode className="w-3.5 h-3.5 text-rose-400" />
@@ -432,19 +339,21 @@ export const Navbar: React.FC<NavbarProps> = ({
                 </div>
               ) : roomId?.startsWith('lan-') ? (
                 <div
-                  className="flex items-center gap-1.5 bg-neutral-900 border border-emerald-500/30 rounded-full px-3 py-1 text-xs font-medium text-emerald-200"
+                  className="flex items-center gap-1.5 bg-neutral-900 border border-emerald-500/30 rounded-full px-2.5 md:px-3 py-1 text-[11px] md:text-xs font-medium text-emerald-200 min-w-0"
                   title="Локальная сеть без кода"
                 >
-                  <Wifi className={`w-3.5 h-3.5 shrink-0 ${isConnected ? 'text-emerald-400' : 'text-neutral-500'}`} />
-                  <span>Локальная сеть</span>
+                  <Wifi className={`w-3 h-3 md:w-3.5 md:h-3.5 shrink-0 ${isConnected ? 'text-emerald-400' : 'text-neutral-500'}`} />
+                  <span className="sm:hidden truncate">Wi-Fi</span>
+                  <span className="hidden sm:inline truncate">Локальная сеть</span>
                 </div>
               ) : roomId ? (
-                <div className="flex items-center bg-neutral-900 border border-neutral-800 rounded-full pl-2.5 pr-1 py-1">
+                <div className="flex items-center bg-neutral-900 border border-neutral-800 rounded-full pl-2.5 pr-1 py-0.5 md:py-1 min-w-0">
                   <div className="flex items-center gap-1.5 text-xs font-mono text-neutral-300">
                     <Radio className={`w-3 h-3 shrink-0 ${isConnected ? 'text-rose-500 animate-pulse' : 'text-neutral-500'}`} />
-                    <strong className="text-white tracking-wider uppercase text-xs">{roomId}</strong>
+                    <strong className="text-white tracking-wider uppercase text-[11px] md:text-xs">{roomId}</strong>
                   </div>
                   <button
+                    type="button"
                     onClick={handleCopyLink}
                     className="ml-1 p-1 rounded-full hover:bg-neutral-800 text-neutral-400 hover:text-white transition cursor-pointer"
                     title="Скопировать ссылку на комнату"
@@ -455,7 +364,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                     <button
                       type="button"
                       onClick={() => onOpenQrInvite('video', roomId)}
-                      className="p-1 rounded-full hover:bg-neutral-800 text-neutral-300 hover:text-white transition cursor-pointer"
+                      className="hidden md:inline-flex p-1 rounded-full hover:bg-neutral-800 text-neutral-300 hover:text-white transition cursor-pointer"
                       title="Показать QR-код для входа с телефона"
                     >
                       <QrCode className="w-3.5 h-3.5 text-rose-400" />
@@ -464,29 +373,187 @@ export const Navbar: React.FC<NavbarProps> = ({
                 </div>
               ) : null}
 
-              {activeAppTab === 'video' && roomId && onToggleVideoDraw && (
-                <label
-                  className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-xs font-medium cursor-pointer select-none transition shrink-0 ${
-                    videoDrawEnabled
-                      ? 'bg-rose-500/15 border-rose-500/50 text-white shadow-sm'
-                      : 'bg-neutral-900 hover:bg-neutral-800 border-neutral-800 text-neutral-300 hover:text-white'
+              {roomId && activeAppTab === 'video' && onSwitchVoiceMode && (
+                <button
+                  type="button"
+                  onClick={() => onSwitchVoiceMode(voiceMode === 'text' ? 'voice' : 'text')}
+                  className={`hidden sm:flex px-2.5 py-1.5 rounded-lg border text-xs font-medium transition cursor-pointer items-center gap-1.5 ${
+                    voiceMode === 'voice'
+                      ? 'bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-500/40 text-emerald-300'
+                      : 'bg-neutral-900 hover:bg-neutral-800 border-neutral-800 text-neutral-200 hover:text-white'
                   }`}
-                  title="Включить или выключить рисование на видео"
+                  title={
+                    voiceMode === 'text'
+                      ? 'Переключиться в голосовой чат'
+                      : 'Вернуться в текстовый чат (микрофон выключится)'
+                  }
                 >
-                  <input
-                    type="checkbox"
-                    checked={videoDrawEnabled}
-                    onChange={(e) => onToggleVideoDraw(e.target.checked)}
-                    className="w-3.5 h-3.5 rounded accent-rose-500 cursor-pointer shrink-0"
-                  />
-                  <Pencil
-                    className="w-3 h-3 shrink-0"
-                    style={videoDrawEnabled ? { color: videoDrawColor } : undefined}
-                  />
-                  <span>Рисовать</span>
-                </label>
+                  {voiceMode === 'text' ? (
+                    <>
+                      <Mic className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                      <span className="hidden lg:inline">Голосовой чат</span>
+                    </>
+                  ) : (
+                    <>
+                      <MessageSquare className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                      <span className="hidden lg:inline">Текстовый чат</span>
+                      {isMicOn && (
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                            isSelfSpeaking ? 'bg-emerald-400 animate-ping' : 'bg-emerald-400'
+                          }`}
+                        />
+                      )}
+                    </>
+                  )}
+                </button>
               )}
+            </>
+          ) : (
+            <div className="flex items-center gap-1.5 px-2 py-1 rounded-lg bg-neutral-900/70 border border-neutral-800/80 text-xs font-semibold text-neutral-200 whitespace-nowrap">
+              <span className={`w-2 h-2 rounded-full shrink-0 ${isConnected ? 'bg-rose-500' : 'bg-neutral-500'}`} />
+              <span>SyncWatch</span>
             </div>
+          )}
+        </div>
+
+        {/* Center: Top App Tabs on desktop lobby OR icon-only Video Room Tabs on mobile */}
+        {!isWatchingActiveRoom ? (
+          <div className="hidden md:flex items-center justify-center min-w-0">
+            {appTabsNav}
+          </div>
+        ) : activeAppTab === 'video' && roomId && showVideoTabsInNavbar && onSelectVideoTab ? (
+          <nav
+            aria-label="Разделы комнаты"
+            className="flex items-center gap-0.5 p-0.5 bg-neutral-900 border border-neutral-800 rounded-xl shrink-0"
+          >
+            <button
+              type="button"
+              onClick={() => onSelectVideoTab('chat')}
+              title="Чат"
+              aria-label="Чат"
+              className={`relative w-8 h-8 rounded-lg flex items-center justify-center transition cursor-pointer ${
+                activeVideoTab === 'chat'
+                  ? 'bg-neutral-800 text-white shadow'
+                  : 'text-neutral-400 hover:text-white'
+              }`}
+            >
+              <MessageSquare className="w-4 h-4 shrink-0" />
+              {unreadVideoChatCount > 0 && activeVideoTab !== 'chat' && (
+                <span className="absolute top-1 right-1 w-2 h-2 rounded-full bg-rose-500 animate-pulse" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onSelectVideoTab('playlist')}
+              title="Плейлист"
+              aria-label="Плейлист"
+              className={`w-8 h-8 rounded-lg flex items-center justify-center transition cursor-pointer ${
+                activeVideoTab === 'playlist'
+                  ? 'bg-neutral-800 text-white shadow'
+                  : 'text-neutral-400 hover:text-white'
+              }`}
+            >
+              <Film className="w-4 h-4 shrink-0" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onSelectVideoTab('participants')}
+              title="Люди"
+              aria-label="Люди"
+              className={`w-8 h-8 rounded-lg flex items-center justify-center transition cursor-pointer ${
+                activeVideoTab === 'participants'
+                  ? 'bg-neutral-800 text-white shadow'
+                  : 'text-neutral-400 hover:text-white'
+              }`}
+            >
+              <Users className="w-4 h-4 shrink-0" />
+            </button>
+          </nav>
+        ) : activeAppTab === 'beta' && ytRoomCode && onSelectBetaTab ? (
+          <nav
+            aria-label="Разделы комнаты YouTube и Rutube"
+            className="flex items-center gap-0.5 p-0.5 bg-neutral-900 border border-neutral-800 rounded-xl shrink-0"
+          >
+            <button
+              type="button"
+              onClick={() => onSelectBetaTab('chat')}
+              title="Чат"
+              aria-label="Чат"
+              className={`relative h-8 min-w-[32px] px-2 sm:px-2.5 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                activeBetaTab === 'chat'
+                  ? 'bg-neutral-800 text-white shadow'
+                  : 'text-neutral-400 hover:text-white'
+              }`}
+            >
+              <MessageSquare className="w-4 h-4 shrink-0" />
+              <span className="hidden sm:inline">Чат</span>
+              {unreadBetaChatCount > 0 && activeBetaTab !== 'chat' && (
+                <span className="absolute top-1 right-1 w-2 h-2 rounded-full bg-rose-500 animate-pulse" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onSelectBetaTab('playlist')}
+              title="Очередь"
+              aria-label="Очередь"
+              className={`h-8 min-w-[32px] px-2 sm:px-2.5 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                activeBetaTab === 'playlist'
+                  ? 'bg-neutral-800 text-white shadow'
+                  : 'text-neutral-400 hover:text-white'
+              }`}
+            >
+              <ListVideo className="w-4 h-4 shrink-0" />
+              <span className="hidden sm:inline">Очередь</span>
+              {ytPlaylistCount > 0 && (
+                <span className="hidden sm:inline px-1.5 rounded-full bg-neutral-700 text-[10px] text-neutral-200 tabular-nums">
+                  {ytPlaylistCount}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onSelectBetaTab('users')}
+              title="Люди"
+              aria-label="Люди"
+              className={`h-8 min-w-[32px] px-2 sm:px-2.5 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                activeBetaTab === 'users'
+                  ? 'bg-neutral-800 text-white shadow'
+                  : 'text-neutral-400 hover:text-white'
+              }`}
+            >
+              <Users className="w-4 h-4 shrink-0" />
+              <span className="hidden sm:inline">Люди</span>
+              {ytRoomUserCount > 0 && (
+                <span className="hidden sm:inline px-1.5 rounded-full bg-neutral-700 text-[10px] text-neutral-200 tabular-nums">
+                  {ytRoomUserCount}
+                </span>
+              )}
+            </button>
+          </nav>
+        ) : null}
+
+        {/* Right: Pencil Draw Toggle (icon-only: white off, green on), Online Count, Settings Menu */}
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          {activeAppTab === 'video' && roomId && onToggleVideoDraw && (
+            <button
+              type="button"
+              onClick={() => onToggleVideoDraw(!videoDrawEnabled)}
+              aria-pressed={videoDrawEnabled}
+              aria-label={videoDrawEnabled ? 'Выключить рисование на видео' : 'Включить рисование на видео'}
+              title={videoDrawEnabled ? 'Рисование включено (нажмите, чтобы выключить)' : 'Включить рисование на видео'}
+              className={`w-8 h-8 rounded-lg border flex items-center justify-center transition cursor-pointer shrink-0 ${
+                videoDrawEnabled
+                  ? 'bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-500/50 text-emerald-400'
+                  : 'bg-neutral-900 hover:bg-neutral-800 border-neutral-800 text-white'
+              }`}
+            >
+              <Pencil className="w-4 h-4 shrink-0" />
+            </button>
           )}
 
           <div
@@ -689,6 +756,35 @@ export const Navbar: React.FC<NavbarProps> = ({
                       ambilightEnabled ? 'bg-rose-600 justify-end' : 'bg-neutral-800 border border-neutral-700 justify-start'
                     }`}
                     title={ambilightEnabled ? 'Выключить Ambilight' : 'Включить Ambilight'}
+                  >
+                    <span className="w-4 h-4 rounded-full bg-white shadow-sm block" />
+                  </button>
+                </div>
+              )}
+
+              {/* Quick Emotions Strip Toggle */}
+              {onToggleShowQuickEmojis && (
+                <div className="pt-2.5 border-t border-neutral-800 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Smile className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                    <div className="min-w-0">
+                      <div className="text-[11px] font-medium text-neutral-200 leading-tight">
+                        Полоска эмоций
+                      </div>
+                      <div className="text-[10px] text-neutral-500 leading-tight mt-0.5">
+                        Быстрые реакции над полем ввода
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={showQuickEmojis}
+                    onClick={() => onToggleShowQuickEmojis(!showQuickEmojis)}
+                    className={`w-9 h-5 rounded-full transition-colors p-0.5 shrink-0 cursor-pointer flex items-center ${
+                      showQuickEmojis ? 'bg-rose-600 justify-end' : 'bg-neutral-800 border border-neutral-700 justify-start'
+                    }`}
+                    title={showQuickEmojis ? 'Скрыть полоску эмоций' : 'Показать полоску эмоций'}
                   >
                     <span className="w-4 h-4 rounded-full bg-white shadow-sm block" />
                   </button>

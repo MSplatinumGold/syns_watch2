@@ -24,6 +24,8 @@ import type {
   ServerToClientEvents,
   ServerTrafficStats,
   TrafficCategoryStats,
+  AdWaitUser,
+  BetaVideoProvider,
   YouTubePlaybackState,
   YouTubeRoomState,
   YouTubeTrack,
@@ -2025,9 +2027,14 @@ interface ServerYouTubeRoom {
   playbackState: YouTubePlaybackState;
   messages: ChatMessage[];
   emptyTimer: NodeJS.Timeout | null;
+  adWaitMembers: Map<string, string>; // socketId -> nickname
+  adWaitTimers: Map<string, NodeJS.Timeout>;
+  resumeAfterAd: boolean;
 }
 
 const SAFE_YT_ID_RE = /^[a-zA-Z0-9_-]{11}$/;
+const SAFE_RUTUBE_ID_RE = /^[a-fA-F0-9]{32}$/;
+const AD_WAIT_SAFETY_TTL_MS = 90_000;
 const MAX_YT_PLAYLIST = 50;
 const MAX_YT_MESSAGES = 100;
 const YT_ROOM_EMPTY_TTL_MS = 5 * 60 * 1000;
@@ -2073,6 +2080,70 @@ function purgeChatRoom(roomKey: string) {
   chatRooms.delete(roomKey);
 }
 
+function getAdWaitUsers(room: ServerYouTubeRoom): AdWaitUser[] {
+  const list: AdWaitUser[] = [];
+  for (const [userId, nickname] of room.adWaitMembers.entries()) {
+    list.push({ userId, nickname });
+  }
+  return list;
+}
+
+function broadcastYtAdWait(room: ServerYouTubeRoom) {
+  io.to(`yt:${room.code}`).emit('yt_room:ad_wait_updated', {
+    waitingUsers: getAdWaitUsers(room),
+  });
+}
+
+function clearAllYtAdWaits(room: ServerYouTubeRoom, shouldBroadcast = true) {
+  const hadWaiters = room.adWaitMembers.size > 0;
+  for (const timer of room.adWaitTimers.values()) {
+    clearTimeout(timer);
+  }
+  room.adWaitTimers.clear();
+  room.adWaitMembers.clear();
+  room.resumeAfterAd = false;
+  if (hadWaiters && shouldBroadcast) {
+    broadcastYtAdWait(room);
+  }
+}
+
+function removeYtAdWaitMember(
+  room: ServerYouTubeRoom,
+  socketId: string,
+  options?: { allowResume?: boolean; overrideTime?: number }
+) {
+  const timer = room.adWaitTimers.get(socketId);
+  if (timer) {
+    clearTimeout(timer);
+    room.adWaitTimers.delete(socketId);
+  }
+  const removed = room.adWaitMembers.delete(socketId);
+  if (!removed) return;
+
+  broadcastYtAdWait(room);
+
+  if (options?.allowResume && room.adWaitMembers.size === 0 && room.resumeAfterAd) {
+    room.resumeAfterAd = false;
+    const now = Date.now();
+    const safeTime =
+      typeof options.overrideTime === 'number' &&
+      Number.isFinite(options.overrideTime) &&
+      options.overrideTime >= 0 &&
+      options.overrideTime < 864000
+        ? options.overrideTime
+        : room.playbackState.currentTime;
+    room.playbackState = {
+      isPlaying: true,
+      currentTime: safeTime,
+      lastUpdatedServerTime: now,
+    };
+    io.to(`yt:${room.code}`).emit('yt_room:sync_play', {
+      currentTime: safeTime,
+      serverTimestamp: now,
+    });
+  }
+}
+
 function purgeYtRoom(code: string) {
   const room = ytRooms.get(code);
   if (!room) return;
@@ -2080,6 +2151,7 @@ function purgeYtRoom(code: string) {
     clearTimeout(room.emptyTimer);
     room.emptyTimer = null;
   }
+  clearAllYtAdWaits(room, false);
   room.playlist = [];
   room.messages = [];
   ytRooms.delete(code);
@@ -2102,6 +2174,7 @@ function getYouTubePublicState(room: ServerYouTubeRoom): YouTubeRoomState {
     currentTrackIndex: room.currentTrackIndex,
     playbackState: room.playbackState,
     messages: room.messages,
+    adWaitUsers: getAdWaitUsers(room),
   };
 }
 
@@ -2555,6 +2628,165 @@ app.get('/stickers/:packId/:filename', async (req, res) => {
 });
 
 // -----------------------------------------------------------------------------
+// Rutube Video Metadata Proxy (strict 32-hex ID validation, no SSRF)
+// -----------------------------------------------------------------------------
+app.get('/api/rutube/meta/:videoId', async (req, res) => {
+  const rawId = typeof req.params.videoId === 'string' ? req.params.videoId.trim() : '';
+  if (!SAFE_RUTUBE_ID_RE.test(rawId)) {
+    res.status(400).json({ error: 'Invalid Rutube video ID' });
+    return;
+  }
+  const cleanId = rawId.toLowerCase();
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), 4000);
+  try {
+    const upstream = await fetch(`https://rutube.ru/api/play/options/${cleanId}/?format=json`, {
+      signal: ac.signal,
+      headers: {
+        Accept: 'application/json',
+        'User-Agent': 'Mozilla/5.0 (compatible; SyncWatch/1.0)',
+      },
+    });
+    if (!upstream.ok) {
+      res.status(upstream.status === 404 ? 404 : 502).json({ error: 'Rutube metadata unavailable' });
+      return;
+    }
+    const data = (await upstream.json()) as Record<string, unknown>;
+    const rawTitle = typeof data?.title === 'string' ? data.title.replace(/[\r\n]+/g, ' ').trim() : '';
+    const title = rawTitle ? rawTitle.slice(0, 140) : `Rutube (${cleanId.slice(0, 8)})`;
+    let author: string | undefined;
+    if (data?.author && typeof data.author === 'object') {
+      const aName = (data.author as Record<string, unknown>).name;
+      if (typeof aName === 'string' && aName.trim()) {
+        author = aName.replace(/[\r\n]+/g, ' ').trim().slice(0, 80);
+      }
+    }
+    const rawThumb = typeof data?.thumbnail_url === 'string' ? data.thumbnail_url.trim() : '';
+    const thumbnailUrl = rawThumb && /^https:\/\//i.test(rawThumb) ? rawThumb.slice(0, 300) : undefined;
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    res.json({ title, author, thumbnailUrl });
+  } catch {
+    res.status(502).json({ error: 'Failed to fetch Rutube metadata' });
+  } finally {
+    clearTimeout(timer);
+  }
+});
+
+const rutubeSearchCache = new Map<
+  string,
+  { expiresAt: number; items: Array<Record<string, unknown>> }
+>();
+
+function formatDurationSeconds(raw: unknown): string | undefined {
+  const sec = typeof raw === 'number' ? Math.floor(raw) : Number(raw);
+  if (!Number.isFinite(sec) || sec <= 0) return undefined;
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = sec % 60;
+  if (h > 0) {
+    return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  }
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+function formatCompactViews(raw: unknown): string | undefined {
+  const n = typeof raw === 'number' ? raw : Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return undefined;
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, '')} млн`;
+  if (n >= 1_000) return `${Math.round(n / 1_000)} тыс.`;
+  return `${Math.floor(n)}`;
+}
+
+app.get('/api/rutube/search', async (req, res) => {
+  const rawQuery = typeof req.query.q === 'string' ? req.query.q : '';
+  const cleanQuery = rawQuery.replace(/[\r\n]+/g, ' ').trim().slice(0, 120);
+  const effectiveQuery = cleanQuery || 'популярное';
+  const cacheKey = effectiveQuery.toLowerCase();
+
+  const cached = rutubeSearchCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ items: cached.items });
+    return;
+  }
+
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), 5000);
+  try {
+    const upstreamUrl = `https://rutube.ru/api/search/video/?query=${encodeURIComponent(
+      effectiveQuery
+    )}&format=json&page=1`;
+    const upstream = await fetch(upstreamUrl, {
+      signal: ac.signal,
+      headers: {
+        Accept: 'application/json',
+        'User-Agent': 'Mozilla/5.0 (compatible; SyncWatch/1.0)',
+      },
+    });
+    if (!upstream.ok) {
+      res.status(502).json({ error: 'Поиск Rutube временно недоступен' });
+      return;
+    }
+
+    const data = (await upstream.json()) as { results?: unknown[] };
+    const rawResults = Array.isArray(data?.results) ? data.results : [];
+    const items: Array<Record<string, unknown>> = [];
+    const seen = new Set<string>();
+
+    for (const entry of rawResults) {
+      if (items.length >= 24) break;
+      if (!entry || typeof entry !== 'object') continue;
+      const obj = entry as Record<string, unknown>;
+      const rawId = typeof obj.id === 'string' ? obj.id.trim().toLowerCase() : '';
+      if (!SAFE_RUTUBE_ID_RE.test(rawId) || seen.has(rawId)) continue;
+      seen.add(rawId);
+
+      const rawTitle = typeof obj.title === 'string' ? obj.title.replace(/[\r\n]+/g, ' ').trim() : '';
+      const title = rawTitle ? rawTitle.slice(0, 140) : `Rutube (${rawId.slice(0, 8)})`;
+
+      let author = 'Rutube';
+      if (obj.author && typeof obj.author === 'object') {
+        const aName = (obj.author as Record<string, unknown>).name;
+        if (typeof aName === 'string' && aName.trim()) {
+          author = aName.replace(/[\r\n]+/g, ' ').trim().slice(0, 80);
+        }
+      }
+
+      const rawThumb =
+        typeof obj.thumbnail_url === 'string'
+          ? obj.thumbnail_url.trim()
+          : typeof obj.picture_url === 'string'
+          ? obj.picture_url.trim()
+          : '';
+      const thumbnailUrl = rawThumb && /^https:\/\//i.test(rawThumb) ? rawThumb.slice(0, 300) : '';
+
+      items.push({
+        videoId: rawId,
+        provider: 'rutube',
+        title,
+        author,
+        thumbnailUrl,
+        durationText: formatDurationSeconds(obj.duration),
+        viewCountText: formatCompactViews(obj.view_count ?? obj.hits),
+      });
+    }
+
+    if (rutubeSearchCache.size >= 80) {
+      const oldestKey = rutubeSearchCache.keys().next().value;
+      if (oldestKey) rutubeSearchCache.delete(oldestKey);
+    }
+    rutubeSearchCache.set(cacheKey, { expiresAt: Date.now() + 60_000, items });
+
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ items });
+  } catch {
+    res.status(502).json({ error: 'Не удалось выполнить поиск на Rutube' });
+  } finally {
+    clearTimeout(timer);
+  }
+});
+
+// -----------------------------------------------------------------------------
 // Health & Detailed Host Server Traffic Telemetry
 // -----------------------------------------------------------------------------
 app.get('/api/health', (_req, res) => {
@@ -2869,6 +3101,7 @@ io.on('connection', (socket) => {
     if (!room) return;
     room.members.delete(socket.id);
     if (room.members.size === 0) {
+      clearAllYtAdWaits(room, false);
       if (room.playlist.length === 0 && room.messages.length === 0) {
         purgeYtRoom(prevCode);
       } else if (!room.emptyTimer) {
@@ -2880,6 +3113,7 @@ io.on('connection', (socket) => {
         }, YT_ROOM_EMPTY_TTL_MS);
       }
     } else {
+      removeYtAdWaitMember(room, socket.id, { allowResume: true });
       broadcastYtRoomUsers(prevCode);
     }
   };
@@ -2904,6 +3138,9 @@ io.on('connection', (socket) => {
         },
         messages: [],
         emptyTimer: null,
+        adWaitMembers: new Map<string, string>(),
+        adWaitTimers: new Map<string, NodeJS.Timeout>(),
+        resumeAfterAd: false,
       };
       ytRooms.set(code, room);
     }
@@ -3081,37 +3318,59 @@ io.on('connection', (socket) => {
     socket.emit('yt_room:left');
   });
 
-  socket.on('yt_room:add_track', ({ videoId, title, author, playNow }) => {
+  socket.on('yt_room:add_track', ({ videoId, provider, title, author, thumbnailUrl, playNow }) => {
     const user = onlineAppUsers.get(socket.id);
     const code = socketYtRoom.get(socket.id);
     const room = code ? ytRooms.get(code) : undefined;
     if (!user || !room) return;
 
-    const cleanVideoId = typeof videoId === 'string' ? videoId.trim() : '';
-    if (!SAFE_YT_ID_RE.test(cleanVideoId)) {
+    const cleanProvider: BetaVideoProvider = provider === 'rutube' ? 'rutube' : 'youtube';
+    const rawVideoId = typeof videoId === 'string' ? videoId.trim() : '';
+    const cleanVideoId = cleanProvider === 'rutube' ? rawVideoId.toLowerCase() : rawVideoId;
+
+    if (cleanProvider === 'rutube') {
+      if (!SAFE_RUTUBE_ID_RE.test(cleanVideoId)) {
+        socket.emit('error:notification', { message: 'Некорректная ссылка или ID видео Rutube.' });
+        return;
+      }
+    } else if (!SAFE_YT_ID_RE.test(cleanVideoId)) {
       socket.emit('error:notification', { message: 'Некорректная ссылка или ID видео YouTube.' });
       return;
     }
+
     if (room.playlist.length >= MAX_YT_PLAYLIST) {
       socket.emit('error:notification', { message: 'В плейлисте максимум 50 видео.' });
       return;
     }
 
+    const defaultTitle =
+      cleanProvider === 'rutube'
+        ? `Rutube (${cleanVideoId.slice(0, 8)})`
+        : `YouTube видео (${cleanVideoId})`;
     const cleanTitle =
       (typeof title === 'string' ? title : '').replace(/[\r\n]+/g, ' ').trim().slice(0, 140) ||
-      `YouTube видео (${cleanVideoId})`;
+      defaultTitle;
     const cleanAuthor =
       typeof author === 'string'
         ? author.replace(/[\r\n]+/g, ' ').trim().slice(0, 80) || undefined
+        : undefined;
+    const cleanThumb =
+      typeof thumbnailUrl === 'string' && /^https:\/\//i.test(thumbnailUrl.trim())
+        ? thumbnailUrl.trim().slice(0, 300)
         : undefined;
 
     const wasEmpty = room.playlist.length === 0;
     const track: YouTubeTrack = {
       id: uuidv4(),
+      provider: cleanProvider,
       videoId: cleanVideoId,
       title: cleanTitle,
       author: cleanAuthor,
-      url: `https://www.youtube.com/watch?v=${cleanVideoId}`,
+      thumbnailUrl: cleanThumb,
+      url:
+        cleanProvider === 'rutube'
+          ? `https://rutube.ru/video/${cleanVideoId}/`
+          : `https://www.youtube.com/watch?v=${cleanVideoId}`,
       addedBy: user.nickname,
       addedAt: Date.now(),
     };
@@ -3120,6 +3379,7 @@ io.on('connection', (socket) => {
     const shouldPlayImmediately = wasEmpty || Boolean(playNow);
     const now = Date.now();
     if (shouldPlayImmediately) {
+      clearAllYtAdWaits(room);
       room.currentTrackIndex = room.playlist.length - 1;
       room.playbackState = {
         isPlaying: true,
@@ -3152,6 +3412,7 @@ io.on('connection', (socket) => {
     if (!room || !room.members.has(socket.id)) return;
     if (!Number.isInteger(trackIndex) || trackIndex < 0 || trackIndex >= room.playlist.length) return;
 
+    clearAllYtAdWaits(room);
     room.currentTrackIndex = trackIndex;
     const now = Date.now();
     room.playbackState = {
@@ -3184,6 +3445,7 @@ io.on('connection', (socket) => {
     const wasActive = idx === room.currentTrackIndex;
     room.playlist.splice(idx, 1);
     if (room.playlist.length === 0) {
+      clearAllYtAdWaits(room);
       room.currentTrackIndex = 0;
       room.playbackState = {
         isPlaying: false,
@@ -3201,6 +3463,7 @@ io.on('connection', (socket) => {
       currentTrackIndex: room.currentTrackIndex,
     });
     if (wasActive && room.playlist.length > 0) {
+      clearAllYtAdWaits(room);
       const now = Date.now();
       room.playbackState = {
         isPlaying: true,
@@ -3216,6 +3479,8 @@ io.on('connection', (socket) => {
     const code = socketYtRoom.get(socket.id);
     const room = code ? ytRooms.get(code) : undefined;
     if (!room || !room.members.has(socket.id)) return;
+    // Manual play overrides any pending ad-wait pause
+    clearAllYtAdWaits(room);
     const safeTime = Number.isFinite(currentTime) && currentTime >= 0 ? currentTime : 0;
     const now = Date.now();
     room.playbackState = {
@@ -3227,6 +3492,57 @@ io.on('connection', (socket) => {
       currentTime: safeTime,
       serverTimestamp: now,
     });
+  });
+
+  socket.on('yt_room:ad_state', ({ active, currentTime }) => {
+    const user = onlineAppUsers.get(socket.id);
+    const code = socketYtRoom.get(socket.id);
+    const room = code ? ytRooms.get(code) : undefined;
+    if (!user || !room || !room.members.has(socket.id)) return;
+
+    const safeTime =
+      typeof currentTime === 'number' && Number.isFinite(currentTime) && currentTime >= 0 && currentTime < 864000
+        ? currentTime
+        : undefined;
+
+    if (active) {
+      room.adWaitMembers.set(socket.id, user.nickname);
+
+      const prevTimer = room.adWaitTimers.get(socket.id);
+      if (prevTimer) clearTimeout(prevTimer);
+      const roomCode = room.code;
+      const waiterId = socket.id;
+      room.adWaitTimers.set(
+        waiterId,
+        setTimeout(() => {
+          const latest = ytRooms.get(roomCode);
+          if (!latest) return;
+          removeYtAdWaitMember(latest, waiterId, { allowResume: true });
+        }, AD_WAIT_SAFETY_TTL_MS)
+      );
+
+      if (room.playbackState.isPlaying) {
+        room.resumeAfterAd = true;
+        const now = Date.now();
+        const elapsed = Math.max(0, (now - room.playbackState.lastUpdatedServerTime) / 1000);
+        const pauseAt = safeTime ?? room.playbackState.currentTime + elapsed;
+        room.playbackState = {
+          isPlaying: false,
+          currentTime: pauseAt,
+          lastUpdatedServerTime: now,
+        };
+        io.to(`yt:${room.code}`).emit('yt_room:sync_pause', {
+          currentTime: pauseAt,
+        });
+      }
+
+      broadcastYtAdWait(room);
+    } else {
+      removeYtAdWaitMember(room, socket.id, {
+        allowResume: true,
+        overrideTime: safeTime,
+      });
+    }
   });
 
   socket.on('yt_room:pause', ({ currentTime }) => {

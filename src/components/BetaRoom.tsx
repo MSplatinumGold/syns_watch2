@@ -1,12 +1,9 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Youtube,
   Plus,
   KeyRound,
   Trash2,
-  MessageSquare,
-  ListVideo,
-  Users,
   Send,
   Sticker,
   Reply,
@@ -20,10 +17,13 @@ import {
   Search,
   Shield,
   ShieldCheck,
+  Pin,
+  PinOff,
 } from 'lucide-react';
-import type { ChatReplyRef, YouTubeRoomState } from '../types/watchparty.ts';
-import { parseInviteInput } from '../utils/serverConfig.ts';
+import type { BetaVideoProvider, ChatReplyRef, YouTubeRoomState } from '../types/watchparty.ts';
+import { parseInviteInput, resolveServerUrl } from '../utils/serverConfig.ts';
 import { fetchYouTubeMeta, parseYouTubeVideoId } from '../utils/youtube.ts';
+import { fetchRutubeMeta, parseRutubeVideoId } from '../utils/rutube.ts';
 import {
   getEffectiveYouTubeBypassStrategy,
   getYouTubeBypassConfig,
@@ -32,9 +32,14 @@ import {
   type YouTubeBypassConfig,
 } from '../utils/youtubeBypass.ts';
 import { YouTubePlayer } from './YouTubePlayer.tsx';
+import { RutubePlayer } from './RutubePlayer.tsx';
 import { YouTubeBypassModal } from './YouTubeBypassModal.tsx';
 import {
+  getPinnedStickerPackIds,
   refreshStickerPacksFromServer,
+  sortStickerPacksWithPinned,
+  togglePinStickerPack,
+  usePinnedStickerPackIds,
   useStickerPacks,
   useStickerSyncState,
 } from '../utils/stickers.ts';
@@ -49,14 +54,23 @@ interface BetaRoomProps {
   clockOffsetMs: number;
   isLanModeActive: boolean;
   isCreatingRoom?: boolean;
+  sideTab: 'chat' | 'playlist' | 'users';
   onCreateRoom: () => void;
   onJoinRoom: (code: string) => void;
-  onAddTrack: (videoId: string, title?: string, author?: string, playNow?: boolean) => void;
+  onAddTrack: (
+    videoId: string,
+    title?: string,
+    author?: string,
+    playNow?: boolean,
+    provider?: BetaVideoProvider,
+    thumbnailUrl?: string
+  ) => void;
   onChangeTrack: (trackIndex: number) => void;
   onDeleteTrack: (trackId: string) => void;
   onPlay: (currentTime: number) => void;
   onPause: (currentTime: number) => void;
   onSeek: (targetTime: number) => void;
+  onAdStateChange?: (active: boolean, currentTime?: number) => void;
   onSendChat: (text: string, replyTo?: ChatReplyRef, stickerId?: string) => void;
   onDeleteChat: (messageId: string) => void;
 }
@@ -69,6 +83,7 @@ export const BetaRoom: React.FC<BetaRoomProps> = ({
   clockOffsetMs,
   isLanModeActive,
   isCreatingRoom = false,
+  sideTab,
   onCreateRoom,
   onJoinRoom,
   onAddTrack,
@@ -77,6 +92,7 @@ export const BetaRoom: React.FC<BetaRoomProps> = ({
   onPlay,
   onPause,
   onSeek,
+  onAdStateChange,
   onSendChat,
   onDeleteChat,
 }) => {
@@ -92,15 +108,20 @@ export const BetaRoom: React.FC<BetaRoomProps> = ({
     getYouTubeBypassConfig()
   );
 
-  const [sideTab, setSideTab] = useState<'chat' | 'playlist' | 'users'>('chat');
   const [chatInput, setChatInput] = useState('');
   const [replyingTo, setReplyingTo] = useState<ChatReplyRef | null>(null);
   const stickerPacks = useStickerPacks();
+  const pinnedPackIds = usePinnedStickerPackIds();
+  const orderedStickerPacks = useMemo(
+    () => sortStickerPacksWithPinned(stickerPacks, pinnedPackIds),
+    [stickerPacks, pinnedPackIds]
+  );
   const stickerSync = useStickerSyncState();
   const [showStickers, setShowStickers] = useState(false);
-  const [activeStickerPackId, setActiveStickerPackId] = useState(
-    () => stickerPacks[0]?.id || 'persik'
-  );
+  const [activeStickerPackId, setActiveStickerPackId] = useState(() => {
+    const pinned = getPinnedStickerPackIds();
+    return pinned[0] || stickerPacks[0]?.id || 'persik';
+  });
 
   const chatEndRef = useRef<HTMLDivElement>(null);
   const stickerPanelRef = useRef<HTMLDivElement>(null);
@@ -142,16 +163,31 @@ export const BetaRoom: React.FC<BetaRoomProps> = ({
     if (!isConnected || isAddingTrack) return;
     setYtUrlError('');
 
+    const rutubeId = parseRutubeVideoId(ytUrlInput);
+    if (rutubeId) {
+      setIsAddingTrack(true);
+      try {
+        const meta = await fetchRutubeMeta(rutubeId, resolveServerUrl);
+        onAddTrack(rutubeId, meta.title, meta.author, undefined, 'rutube', meta.thumbnailUrl);
+        setYtUrlInput('');
+      } finally {
+        setIsAddingTrack(false);
+      }
+      return;
+    }
+
     const videoId = parseYouTubeVideoId(ytUrlInput);
     if (!videoId) {
-      setYtUrlError('Не распознана ссылка YouTube (youtube.com, youtu.be или ID из 11 символов).');
+      setYtUrlError(
+        'Не распознана ссылка YouTube (youtube.com, youtu.be) или Rutube (rutube.ru/video/...).'
+      );
       return;
     }
 
     setIsAddingTrack(true);
     try {
       const meta = await fetchYouTubeMeta(videoId);
-      onAddTrack(videoId, meta.title, meta.author);
+      onAddTrack(videoId, meta.title, meta.author, undefined, 'youtube');
       setYtUrlInput('');
     } finally {
       setIsAddingTrack(false);
@@ -194,10 +230,10 @@ export const BetaRoom: React.FC<BetaRoomProps> = ({
               </div>
               <h2 className="text-base font-bold text-white flex items-center gap-2 pt-1">
                 <Youtube className="w-5 h-5 text-rose-500 shrink-0" />
-                <span>YouTube вместе</span>
+                <span>YouTube и Rutube вместе</span>
               </h2>
               <p className="text-xs text-neutral-400 leading-relaxed">
-                Совместный просмотр любых видео с YouTube через интернет со строгой синхронизацией и автодогоном 1.25x.
+                Совместный просмотр видео с YouTube и Rutube (Beta) с синхронизацией и автоожиданием рекламы у участников.
               </p>
             </div>
           </div>
@@ -299,144 +335,57 @@ export const BetaRoom: React.FC<BetaRoomProps> = ({
   }
 
   const currentTrack = ytRoomState.playlist[ytRoomState.currentTrackIndex];
-  const activePack = stickerPacks.find((p) => p.id === activeStickerPackId) || stickerPacks[0];
+  const activePack =
+    orderedStickerPacks.find((p) => p.id === activeStickerPackId) || orderedStickerPacks[0];
+  const isActivePackPinned = Boolean(activePack && pinnedPackIds.includes(activePack.id));
 
   return (
     <div className="flex-1 min-h-0 flex flex-col lg:flex-row gap-2 md:gap-3 p-2 md:p-3 overflow-hidden">
       {/* Left/Top: YouTube Stage + Compact Link Bar */}
       <div className="shrink-0 lg:shrink lg:flex-1 min-w-0 lg:min-h-0 flex flex-col gap-2">
-        {/* YouTube Player Viewport */}
+        {/* YouTube / Rutube Player Viewport */}
         <div className="w-full aspect-video max-h-[42dvh] lg:max-h-none lg:aspect-auto lg:flex-1 lg:min-h-0">
-          <YouTubePlayer
-            currentTrack={currentTrack}
-            playbackState={ytRoomState.playbackState}
-            clockOffsetMs={clockOffsetMs}
-            bypassStrategy={effectiveBypassStrategy}
-            customRelayUrl={bypassConfig.customRelayUrl}
-            onOpenBypassModal={() => setIsBypassModalOpen(true)}
-            onPlay={onPlay}
-            onPause={onPause}
-            onSeek={onSeek}
-            onOpenPicker={() => setIsPickerOpen(true)}
-            onTrackEnded={() => {
-              if (ytRoomState.currentTrackIndex < ytRoomState.playlist.length - 1) {
-                onChangeTrack(ytRoomState.currentTrackIndex + 1);
-              }
-            }}
-          />
+          {currentTrack?.provider === 'rutube' ? (
+            <RutubePlayer
+              currentTrack={currentTrack}
+              playbackState={ytRoomState.playbackState}
+              clockOffsetMs={clockOffsetMs}
+              currentUserId={currentUserId}
+              adWaitUsers={ytRoomState.adWaitUsers}
+              onPlay={onPlay}
+              onPause={onPause}
+              onSeek={onSeek}
+              onAdStateChange={onAdStateChange}
+              onTrackEnded={() => {
+                if (ytRoomState.currentTrackIndex < ytRoomState.playlist.length - 1) {
+                  onChangeTrack(ytRoomState.currentTrackIndex + 1);
+                }
+              }}
+            />
+          ) : (
+            <YouTubePlayer
+              currentTrack={currentTrack}
+              playbackState={ytRoomState.playbackState}
+              clockOffsetMs={clockOffsetMs}
+              bypassStrategy={effectiveBypassStrategy}
+              customRelayUrl={bypassConfig.customRelayUrl}
+              onOpenBypassModal={() => setIsBypassModalOpen(true)}
+              onPlay={onPlay}
+              onPause={onPause}
+              onSeek={onSeek}
+              onOpenPicker={() => setIsPickerOpen(true)}
+              onTrackEnded={() => {
+                if (ytRoomState.currentTrackIndex < ytRoomState.playlist.length - 1) {
+                  onChangeTrack(ytRoomState.currentTrackIndex + 1);
+                }
+              }}
+            />
+          )}
         </div>
-
-        {/* Compact Quick Link Adder Bar: icon-only picker + bypass shield + URL input (+ Добавить only when text entered) */}
-        <form
-          onSubmit={handleAddYouTubeSubmit}
-          className="bg-neutral-900 border border-neutral-800 rounded-2xl p-1.5 flex flex-col gap-1 shrink-0"
-        >
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => setIsPickerOpen(true)}
-              disabled={!isConnected}
-              title="Выбрать видео"
-              aria-label="Выбрать видео"
-              className="min-h-[40px] w-10 rounded-xl bg-gradient-to-r from-rose-600 to-amber-500 hover:from-rose-500 hover:to-amber-400 disabled:opacity-40 text-white flex items-center justify-center transition cursor-pointer shrink-0 shadow-md shadow-rose-600/20"
-            >
-              <Search className="w-4 h-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setIsBypassModalOpen(true)}
-              title={`Обход блокировки YouTube: ${bypassShortLabel}`}
-              aria-label="Обход блокировки YouTube"
-              className={`min-h-[40px] w-10 rounded-xl border flex items-center justify-center transition cursor-pointer shrink-0 ${
-                bypassConfig.enabled
-                  ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-300 hover:bg-emerald-500/25'
-                  : 'bg-neutral-950 border-neutral-800 text-neutral-400 hover:text-white hover:border-neutral-700'
-              }`}
-            >
-              {bypassConfig.enabled ? (
-                <ShieldCheck className="w-4 h-4" />
-              ) : (
-                <Shield className="w-4 h-4" />
-              )}
-            </button>
-            <div className="relative flex-1 min-w-0">
-              <Link2 className="w-4 h-4 text-neutral-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="text"
-                value={ytUrlInput}
-                onChange={(e) => {
-                  setYtUrlInput(e.target.value);
-                  setYtUrlError('');
-                }}
-                placeholder="Вставьте ссылку на YouTube..."
-                disabled={!isConnected || isAddingTrack}
-                className="w-full min-h-[40px] bg-neutral-950 border border-neutral-800 focus:border-rose-500 rounded-xl pl-9 pr-3 py-1.5 text-xs sm:text-sm text-white placeholder-neutral-500 outline-none transition"
-              />
-            </div>
-            {ytUrlInput.trim().length > 0 && (
-              <button
-                type="submit"
-                disabled={!isConnected || isAddingTrack}
-                className="min-h-[40px] px-3 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-40 text-white text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer shrink-0"
-              >
-                {isAddingTrack ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Plus className="w-3.5 h-3.5" />
-                )}
-                <span>Добавить</span>
-              </button>
-            )}
-          </div>
-          {ytUrlError && <p className="text-[11px] text-rose-400 px-1">{ytUrlError}</p>}
-        </form>
       </div>
 
-      {/* Right / Bottom Panel: Chat, Playlist, Users */}
+      {/* Right / Bottom Panel: Chat, Queue, Users (tabs moved to top Navbar header) */}
       <aside className="flex-1 min-h-0 lg:flex-none lg:h-full lg:w-[360px] xl:w-[410px] bg-neutral-900 border border-neutral-800 rounded-2xl flex flex-col overflow-hidden">
-        {/* Tabs */}
-        <div className="p-1 bg-neutral-950 border-b border-neutral-800 flex items-center gap-1 shrink-0">
-          <button
-            type="button"
-            onClick={() => setSideTab('chat')}
-            className={`flex-1 py-1.5 text-xs font-semibold rounded-lg flex items-center justify-center gap-1.5 cursor-pointer transition ${
-              sideTab === 'chat' ? 'bg-neutral-800 text-white shadow' : 'text-neutral-400 hover:text-white'
-            }`}
-          >
-            <MessageSquare className="w-3.5 h-3.5" />
-            <span>Чат</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setSideTab('playlist')}
-            className={`flex-1 py-1.5 text-xs font-semibold rounded-lg flex items-center justify-center gap-1.5 cursor-pointer transition ${
-              sideTab === 'playlist' ? 'bg-neutral-800 text-white shadow' : 'text-neutral-400 hover:text-white'
-            }`}
-          >
-            <ListVideo className="w-3.5 h-3.5" />
-            <span>Очередь</span>
-            {ytRoomState.playlist.length > 0 && (
-              <span className="px-1.5 rounded-full bg-neutral-700 text-[10px] text-neutral-200 tabular-nums">
-                {ytRoomState.playlist.length}
-              </span>
-            )}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setSideTab('users')}
-            className={`flex-1 py-1.5 text-xs font-semibold rounded-lg flex items-center justify-center gap-1.5 cursor-pointer transition ${
-              sideTab === 'users' ? 'bg-neutral-800 text-white shadow' : 'text-neutral-400 hover:text-white'
-            }`}
-          >
-            <Users className="w-3.5 h-3.5" />
-            <span>Люди</span>
-            <span className="px-1.5 rounded-full bg-neutral-700 text-[10px] text-neutral-200 tabular-nums">
-              {ytRoomState.users.length}
-            </span>
-          </button>
-        </div>
 
         {/* Chat Tab */}
         {sideTab === 'chat' && (
@@ -539,21 +488,43 @@ export const BetaRoom: React.FC<BetaRoomProps> = ({
                 >
                   <div className="flex items-center gap-1 pb-2 mb-2 border-b border-neutral-800">
                     <div className="flex-1 min-w-0 flex items-center gap-1 overflow-x-auto">
-                      {stickerPacks.map((pack) => (
-                        <button
-                          key={pack.id}
-                          type="button"
-                          onClick={() => setActiveStickerPackId(pack.id)}
-                          className={`px-2 py-1 rounded-lg text-[11px] font-medium whitespace-nowrap cursor-pointer shrink-0 ${
-                            activePack?.id === pack.id
-                              ? 'bg-neutral-800 text-white'
-                              : 'text-neutral-400 hover:text-white'
-                          }`}
-                        >
-                          {pack.name}
-                        </button>
-                      ))}
+                      {orderedStickerPacks.map((pack) => {
+                        const isPinned = pinnedPackIds.includes(pack.id);
+                        return (
+                          <button
+                            key={pack.id}
+                            type="button"
+                            onClick={() => setActiveStickerPackId(pack.id)}
+                            className={`px-2 py-1 rounded-lg text-[11px] font-medium whitespace-nowrap cursor-pointer shrink-0 flex items-center gap-1 ${
+                              activePack?.id === pack.id
+                                ? 'bg-neutral-800 text-white'
+                                : 'text-neutral-400 hover:text-white'
+                            }`}
+                          >
+                            {isPinned && <Pin className="w-2.5 h-2.5 text-amber-400 shrink-0" />}
+                            <span>{pack.name}</span>
+                          </button>
+                        );
+                      })}
                     </div>
+                    {activePack && (
+                      <button
+                        type="button"
+                        onClick={() => togglePinStickerPack(activePack.id)}
+                        className={`p-1.5 rounded-lg transition cursor-pointer shrink-0 ${
+                          isActivePackPinned
+                            ? 'bg-amber-500/15 text-amber-400 hover:bg-amber-500/25'
+                            : 'hover:bg-neutral-800 text-neutral-400 hover:text-amber-300'
+                        }`}
+                        title={isActivePackPinned ? 'Открепить стикерпак' : 'Закрепить стикерпак'}
+                      >
+                        {isActivePackPinned ? (
+                          <PinOff className="w-3.5 h-3.5" />
+                        ) : (
+                          <Pin className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => void refreshStickerPacksFromServer()}
@@ -597,53 +568,127 @@ export const BetaRoom: React.FC<BetaRoomProps> = ({
                 </div>
               )}
 
-              <form onSubmit={handleSendChatSubmit} className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setShowStickers((p) => !p)}
-                  disabled={!isConnected}
-                  className={`min-h-[40px] min-w-[40px] rounded-xl border flex items-center justify-center cursor-pointer shrink-0 transition ${
-                    showStickers
-                      ? 'bg-neutral-800 border-rose-500/60 text-rose-300'
-                      : 'bg-neutral-900 hover:bg-neutral-800 border-neutral-800 text-neutral-300'
-                  }`}
-                >
-                  <Sticker className="w-4 h-4" />
-                </button>
+              <form
+                onSubmit={handleSendChatSubmit}
+                className="flex items-center gap-0.5 rounded-2xl bg-neutral-900 border border-neutral-800 focus-within:border-neutral-600 px-1.5 py-0.5 transition"
+              >
                 <input
                   type="text"
                   value={chatInput}
                   onChange={(e) => setChatInput(e.target.value)}
                   maxLength={500}
-                  placeholder="Сообщение..."
+                  placeholder="Написать сообщение..."
                   disabled={!isConnected}
-                  className="flex-1 min-w-0 min-h-[40px] bg-neutral-900 border border-neutral-800 focus:border-rose-500 rounded-xl px-3 py-1.5 text-xs sm:text-sm text-white placeholder-neutral-500 outline-none"
+                  className="flex-1 min-w-0 min-h-[38px] bg-transparent px-2.5 py-1.5 text-xs sm:text-sm text-white placeholder-neutral-500 outline-none"
                 />
+                <button
+                  type="button"
+                  onClick={() => setShowStickers((p) => !p)}
+                  disabled={!isConnected}
+                  className={`p-2 rounded-xl flex items-center justify-center cursor-pointer shrink-0 transition disabled:opacity-35 ${
+                    showStickers
+                      ? 'text-amber-400 hover:bg-neutral-800/70'
+                      : 'text-neutral-400 hover:text-white hover:bg-neutral-800/70'
+                  }`}
+                  title="Стикеры"
+                >
+                  <Sticker className="w-5 h-5" />
+                </button>
                 <button
                   type="submit"
                   disabled={!isConnected || !chatInput.trim()}
-                  className="min-h-[40px] px-3 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-40 text-white flex items-center justify-center cursor-pointer shrink-0 transition"
+                  className="p-2 rounded-xl text-rose-400 hover:text-rose-300 hover:bg-rose-500/15 disabled:opacity-30 flex items-center justify-center cursor-pointer shrink-0 transition"
+                  title="Отправить"
                 >
-                  <Send className="w-4 h-4" />
+                  <Send className="w-5 h-5" />
                 </button>
               </form>
             </div>
           </div>
         )}
 
-        {/* Playlist Tab */}
+        {/* Playlist / Queue Tab (contains search, bypass shield, and URL input bar) */}
         {sideTab === 'playlist' && (
-          <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-2">
-            {ytRoomState.playlist.length === 0 ? (
-              <div className="h-full flex flex-col items-center justify-center text-center text-neutral-500 px-3">
-                <p className="text-xs font-medium text-neutral-300">Очередь пуста</p>
-                <p className="text-[11px] text-neutral-500 mt-0.5">
-                  Вставьте ссылку на YouTube под плеером — видео сразу запустится для всех.
-                </p>
+          <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+            <form
+              onSubmit={handleAddYouTubeSubmit}
+              className="p-2.5 bg-neutral-950/75 border-b border-neutral-800 flex flex-col gap-1.5 shrink-0"
+            >
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setIsPickerOpen(true)}
+                  disabled={!isConnected}
+                  title="Выбрать видео YouTube или Rutube"
+                  aria-label="Выбрать видео"
+                  className="min-h-[38px] w-9 rounded-xl bg-gradient-to-r from-rose-600 to-amber-500 hover:from-rose-500 hover:to-amber-400 disabled:opacity-40 text-white flex items-center justify-center transition cursor-pointer shrink-0 shadow-md shadow-rose-600/20"
+                >
+                  <Search className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsBypassModalOpen(true)}
+                  title={`Обход блокировки YouTube: ${bypassShortLabel}`}
+                  aria-label="Обход блокировки YouTube"
+                  className={`min-h-[38px] w-9 rounded-xl border flex items-center justify-center transition cursor-pointer shrink-0 ${
+                    bypassConfig.enabled
+                      ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-300 hover:bg-emerald-500/25'
+                      : 'bg-neutral-900 border-neutral-800 text-neutral-400 hover:text-white hover:border-neutral-700'
+                  }`}
+                >
+                  {bypassConfig.enabled ? (
+                    <ShieldCheck className="w-4 h-4" />
+                  ) : (
+                    <Shield className="w-4 h-4" />
+                  )}
+                </button>
+                <div className="relative flex-1 min-w-0">
+                  <Link2 className="w-3.5 h-3.5 text-neutral-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={ytUrlInput}
+                    onChange={(e) => {
+                      setYtUrlInput(e.target.value);
+                      setYtUrlError('');
+                    }}
+                    placeholder="Ссылка YouTube или Rutube..."
+                    disabled={!isConnected || isAddingTrack}
+                    className="w-full min-h-[38px] bg-neutral-900 border border-neutral-800 focus:border-rose-500 rounded-xl pl-8 pr-2.5 py-1.5 text-xs text-white placeholder-neutral-500 outline-none transition"
+                  />
+                </div>
+                {ytUrlInput.trim().length > 0 && (
+                  <button
+                    type="submit"
+                    disabled={!isConnected || isAddingTrack}
+                    className="min-h-[38px] px-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-40 text-white text-xs font-semibold flex items-center gap-1 transition cursor-pointer shrink-0"
+                    title="Добавить"
+                  >
+                    {isAddingTrack ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Plus className="w-3.5 h-3.5" />
+                    )}
+                  </button>
+                )}
               </div>
-            ) : (
+              {ytUrlError && <p className="text-[11px] text-rose-400 px-0.5">{ytUrlError}</p>}
+            </form>
+
+            <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-2">
+              {ytRoomState.playlist.length === 0 ? (
+                <div className="h-full flex flex-col items-center justify-center text-center text-neutral-500 px-3">
+                  <p className="text-xs font-medium text-neutral-300">Очередь пуста</p>
+                  <p className="text-[11px] text-neutral-500 mt-0.5">
+                    Вставьте ссылку или нажмите поиск выше — видео сразу запустится для всех.
+                  </p>
+                </div>
+              ) : (
               ytRoomState.playlist.map((track, idx) => {
                 const isActive = idx === ytRoomState.currentTrackIndex;
+                const isRutube = track.provider === 'rutube';
+                const thumbSrc = isRutube
+                  ? track.thumbnailUrl
+                  : `https://i.ytimg.com/vi/${track.videoId}/mqdefault.jpg`;
                 return (
                   <div
                     key={track.id}
@@ -658,17 +703,31 @@ export const BetaRoom: React.FC<BetaRoomProps> = ({
                       onClick={() => onChangeTrack(idx)}
                       className="flex-1 min-w-0 flex items-center gap-2.5 text-left cursor-pointer"
                     >
-                      <img
-                        src={`https://i.ytimg.com/vi/${track.videoId}/mqdefault.jpg`}
-                        alt={track.title}
-                        referrerPolicy="no-referrer"
-                        className="w-16 h-9 rounded-lg object-cover bg-neutral-900 shrink-0"
-                      />
+                      <div className="relative w-16 h-9 rounded-lg overflow-hidden bg-neutral-900 shrink-0 flex items-center justify-center">
+                        {thumbSrc ? (
+                          <img
+                            src={thumbSrc}
+                            alt={track.title}
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <span className="text-[10px] font-bold tracking-wider text-sky-300">
+                            RT
+                          </span>
+                        )}
+                        {isRutube && (
+                          <span className="absolute bottom-0.5 right-0.5 px-1 py-px rounded bg-neutral-950/85 text-[8px] font-bold uppercase text-sky-300 leading-none">
+                            RT
+                          </span>
+                        )}
+                      </div>
                       <div className="min-w-0">
                         <div className="text-xs font-semibold text-white truncate">
                           {track.title}
                         </div>
                         <div className="text-[10px] text-neutral-400 truncate mt-0.5">
+                          {isRutube ? 'Rutube · ' : ''}
                           {track.author ? `${track.author} · ` : ''}добавил {track.addedBy}
                         </div>
                       </div>
@@ -686,6 +745,7 @@ export const BetaRoom: React.FC<BetaRoomProps> = ({
                 );
               })
             )}
+            </div>
           </div>
         )}
 
@@ -725,7 +785,14 @@ export const BetaRoom: React.FC<BetaRoomProps> = ({
         isOpen={isPickerOpen}
         onClose={() => setIsPickerOpen(false)}
         onSelectVideo={(video, playNow) =>
-          onAddTrack(video.videoId, video.title, video.author, playNow)
+          onAddTrack(
+            video.videoId,
+            video.title,
+            video.author,
+            playNow,
+            video.provider || 'youtube',
+            video.thumbnailUrl
+          )
         }
       />
 
@@ -733,7 +800,7 @@ export const BetaRoom: React.FC<BetaRoomProps> = ({
         isOpen={isBypassModalOpen}
         onClose={() => setIsBypassModalOpen(false)}
         config={bypassConfig}
-        currentVideoId={currentTrack?.videoId}
+        currentVideoId={currentTrack?.provider === 'rutube' ? undefined : currentTrack?.videoId}
       />
     </div>
   );

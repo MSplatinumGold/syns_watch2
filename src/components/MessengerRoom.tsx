@@ -27,6 +27,8 @@ import {
   Share2,
   Server,
   Upload,
+  Pin,
+  PinOff,
 } from 'lucide-react';
 import type {
   AppUserPresence,
@@ -40,7 +42,11 @@ import type {
 } from '../hooks/useGlobalP2PShare.ts';
 import { copyToClipboard, formatBytes } from '../utils/format.ts';
 import {
+  getPinnedStickerPackIds,
   refreshStickerPacksFromServer,
+  sortStickerPacksWithPinned,
+  togglePinStickerPack,
+  usePinnedStickerPackIds,
   useStickerPacks,
   useStickerSyncState,
 } from '../utils/stickers.ts';
@@ -180,11 +186,17 @@ export const MessengerRoom: React.FC<MessengerRoomProps> = ({
   const [copiedCode, setCopiedCode] = useState(false);
 
   const stickerPacks = useStickerPacks();
+  const pinnedPackIds = usePinnedStickerPackIds();
+  const orderedStickerPacks = useMemo(
+    () => sortStickerPacksWithPinned(stickerPacks, pinnedPackIds),
+    [stickerPacks, pinnedPackIds]
+  );
   const stickerSync = useStickerSyncState();
   const [showStickers, setShowStickers] = useState(false);
-  const [activeStickerPackId, setActiveStickerPackId] = useState(
-    () => stickerPacks[0]?.id || 'persik'
-  );
+  const [activeStickerPackId, setActiveStickerPackId] = useState(() => {
+    const pinned = getPinnedStickerPackIds();
+    return pinned[0] || stickerPacks[0]?.id || 'persik';
+  });
   const [replyingTo, setReplyingTo] = useState<ChatReplyRef | null>(null);
 
   const [queuedFiles, setQueuedFiles] = useState<File[]>([]);
@@ -424,7 +436,9 @@ export const MessengerRoom: React.FC<MessengerRoomProps> = ({
     });
   };
 
-  const activePack = stickerPacks.find((p) => p.id === activeStickerPackId) || stickerPacks[0];
+  const activePack =
+    orderedStickerPacks.find((p) => p.id === activeStickerPackId) || orderedStickerPacks[0];
+  const isActivePackPinned = Boolean(activePack && pinnedPackIds.includes(activePack.id));
 
   const formatTimeLabel = (ts: number) => {
     const d = new Date(ts);
@@ -1090,21 +1104,43 @@ export const MessengerRoom: React.FC<MessengerRoomProps> = ({
             >
               <div className="flex items-center gap-1 pb-2 mb-2 border-b border-neutral-800">
                 <div className="flex-1 min-w-0 flex items-center gap-1 overflow-x-auto">
-                  {stickerPacks.map((pack) => (
-                    <button
-                      key={pack.id}
-                      type="button"
-                      onClick={() => setActiveStickerPackId(pack.id)}
-                      className={`px-2.5 py-1 rounded-lg text-[11px] font-medium whitespace-nowrap cursor-pointer shrink-0 ${
-                        activePack?.id === pack.id
-                          ? 'bg-neutral-800 text-white'
-                          : 'text-neutral-400 hover:text-white'
-                      }`}
-                    >
-                      {pack.name}
-                    </button>
-                  ))}
+                  {orderedStickerPacks.map((pack) => {
+                    const isPinned = pinnedPackIds.includes(pack.id);
+                    return (
+                      <button
+                        key={pack.id}
+                        type="button"
+                        onClick={() => setActiveStickerPackId(pack.id)}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-medium whitespace-nowrap cursor-pointer shrink-0 flex items-center gap-1 ${
+                          activePack?.id === pack.id
+                            ? 'bg-neutral-800 text-white'
+                            : 'text-neutral-400 hover:text-white'
+                        }`}
+                      >
+                        {isPinned && <Pin className="w-2.5 h-2.5 text-amber-400 shrink-0" />}
+                        <span>{pack.name}</span>
+                      </button>
+                    );
+                  })}
                 </div>
+                {activePack && (
+                  <button
+                    type="button"
+                    onClick={() => togglePinStickerPack(activePack.id)}
+                    className={`p-1.5 rounded-lg transition cursor-pointer shrink-0 ${
+                      isActivePackPinned
+                        ? 'bg-amber-500/15 text-amber-400 hover:bg-amber-500/25'
+                        : 'hover:bg-neutral-800 text-neutral-400 hover:text-amber-300'
+                    }`}
+                    title={isActivePackPinned ? 'Открепить стикерпак' : 'Закрепить стикерпак'}
+                  >
+                    {isActivePackPinned ? (
+                      <PinOff className="w-3.5 h-3.5" />
+                    ) : (
+                      <Pin className="w-3.5 h-3.5" />
+                    )}
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => void refreshStickerPacksFromServer()}
@@ -1283,8 +1319,11 @@ export const MessengerRoom: React.FC<MessengerRoomProps> = ({
             </div>
           )}
 
-          {/* Main Input Row (supports text, stickers, and any file via 📎; no voice UI yet) */}
-          <form onSubmit={handleSend} className="flex items-center gap-1.5 sm:gap-2">
+          {/* Main Input Row (Telegram-style unified bar: supports text, stickers, and any file via paperclip) */}
+          <form
+            onSubmit={handleSend}
+            className="flex items-center gap-0.5 rounded-2xl bg-neutral-900 border border-neutral-800 focus-within:border-neutral-600 px-1.5 py-1 transition"
+          >
             <input
               ref={fileInputRef}
               type="file"
@@ -1300,24 +1339,10 @@ export const MessengerRoom: React.FC<MessengerRoomProps> = ({
               type="button"
               onClick={() => fileInputRef.current?.click()}
               disabled={!isConnected || isUploadingMedia}
-              className="min-h-[44px] min-w-[44px] rounded-xl bg-neutral-900 hover:bg-neutral-800 border border-neutral-800 text-neutral-300 hover:text-white flex items-center justify-center transition cursor-pointer shrink-0 disabled:opacity-40"
+              className="p-2 rounded-xl text-neutral-400 hover:text-white hover:bg-neutral-800/70 flex items-center justify-center transition cursor-pointer shrink-0 disabled:opacity-35"
               title="Прикрепить фото, видео или любой файл"
             >
-              <Paperclip className="w-4 h-4" />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setShowStickers((prev) => !prev)}
-              disabled={!isConnected || isUploadingMedia}
-              className={`min-h-[44px] min-w-[44px] rounded-xl border flex items-center justify-center transition cursor-pointer shrink-0 disabled:opacity-40 ${
-                showStickers
-                  ? 'bg-neutral-800 border-rose-500/60 text-rose-300'
-                  : 'bg-neutral-900 hover:bg-neutral-800 border-neutral-800 text-neutral-300 hover:text-white'
-              }`}
-              title="Стикеры"
-            >
-              <Sticker className="w-4 h-4" />
+              <Paperclip className="w-5 h-5" />
             </button>
 
             <input
@@ -1327,12 +1352,26 @@ export const MessengerRoom: React.FC<MessengerRoomProps> = ({
               maxLength={500}
               placeholder={
                 isConnected
-                  ? 'Сообщение в чат...'
+                  ? 'Написать сообщение...'
                   : 'Подключение к серверу...'
               }
               disabled={!isConnected || isUploadingMedia}
-              className="flex-1 min-w-0 min-h-[44px] bg-neutral-900 border border-neutral-800 focus:border-rose-500 rounded-xl px-3.5 py-2 text-sm text-white placeholder-neutral-500 outline-none transition"
+              className="flex-1 min-w-0 min-h-[38px] bg-transparent px-1.5 py-1.5 text-sm text-white placeholder-neutral-500 outline-none"
             />
+
+            <button
+              type="button"
+              onClick={() => setShowStickers((prev) => !prev)}
+              disabled={!isConnected || isUploadingMedia}
+              className={`p-2 rounded-xl flex items-center justify-center transition cursor-pointer shrink-0 disabled:opacity-35 ${
+                showStickers
+                  ? 'text-amber-400 hover:bg-neutral-800/70'
+                  : 'text-neutral-400 hover:text-white hover:bg-neutral-800/70'
+              }`}
+              title="Стикеры"
+            >
+              <Sticker className="w-5 h-5" />
+            </button>
 
             <button
               type="submit"
@@ -1341,13 +1380,13 @@ export const MessengerRoom: React.FC<MessengerRoomProps> = ({
                 isUploadingMedia ||
                 (!inputText.trim() && queuedFiles.length === 0)
               }
-              className="min-h-[44px] px-4 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-40 text-white text-sm font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer shrink-0"
+              className="p-2 rounded-xl text-rose-400 hover:text-rose-300 hover:bg-rose-500/15 disabled:opacity-30 flex items-center justify-center transition cursor-pointer shrink-0"
               title="Отправить"
             >
               {isUploadingMedia ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
+                <Loader2 className="w-5 h-5 animate-spin" />
               ) : (
-                <Send className="w-4 h-4" />
+                <Send className="w-5 h-5" />
               )}
             </button>
           </form>

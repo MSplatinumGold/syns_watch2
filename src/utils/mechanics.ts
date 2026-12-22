@@ -25,13 +25,6 @@ export const MECHANICS_TABS: { id: MechanicsTabId; label: string }[] = [
 
 export const PLAYER_MECHANICS: MechanicItem[] = [
   {
-    title: 'Проверка готовности «Все на месте? 🍿»',
-    description:
-      'Хост запускает опрос готовности поверх плеера или из вкладки «Люди». Зрители жмут «Я готов 🍿», а хост видит счетчик и может сразу стартовать видео.',
-    badge: 'Ready Check',
-    role: 'Хост',
-  },
-  {
     title: 'Плавная синхронизация Time Drift',
     description:
       'Рассинхрон 0.15–1.5с мягко выравнивается скоростью 1.05x / 0.95x без скачков, а >1.5с корректируется точным переходом с учетом задержки сети.',
@@ -222,7 +215,7 @@ export const RP_ACTIONS_GROUPS: RpActionGroup[] = [
     example: 'укусить за ушко',
   },
   {
-    emoji: '🍿',
+    emoji: '🍽️',
     category: 'gifts',
     words: 'покормить, покорми  •  🍪 угостить, угости  •  ☕ напоить, чай, налить, насыпать',
     example: 'налить какао',

@@ -39,7 +39,7 @@ export const STICKER_PACKS: StickerPack[] = [
   makePack('nutri1', 'Нутри', 13),
   makePack('nutri2', 'Нутри 2', 8),
   makePack('spotti', 'Спотти', 6, 3),
-  makePack('gelya', 'Геля', 5),
+  makePack('gelya', 'Иное', 5),
   makePack('tenerezze', 'Нежность', 2),
   makePack('hamster', 'Хомяк', 2),
   makePack('hamster_pack', 'Хомячок', 11),

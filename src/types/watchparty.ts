@@ -12,14 +12,23 @@ export interface AppUserPresence {
   joinedAt: number;
 }
 
+export type BetaVideoProvider = 'youtube' | 'rutube';
+
 export interface YouTubeTrack {
   id: string;
+  provider?: BetaVideoProvider;
   videoId: string;
   title: string;
   author?: string;
+  thumbnailUrl?: string;
   url: string;
   addedBy: string;
   addedAt: number;
+}
+
+export interface AdWaitUser {
+  userId: string;
+  nickname: string;
 }
 
 export interface YouTubePlaybackState {
@@ -35,6 +44,7 @@ export interface YouTubeRoomState {
   currentTrackIndex: number;
   playbackState: YouTubePlaybackState;
   messages: ChatMessage[];
+  adWaitUsers?: AdWaitUser[];
 }
 
 export interface GlobalP2POfferPayload {
@@ -291,8 +301,10 @@ export interface ClientToServerEvents {
   'yt_room:leave': () => void;
   'yt_room:add_track': (payload: {
     videoId: string;
+    provider?: BetaVideoProvider;
     title?: string;
     author?: string;
+    thumbnailUrl?: string;
     playNow?: boolean;
   }) => void;
   'yt_room:change_track': (payload: { trackIndex: number }) => void;
@@ -300,6 +312,7 @@ export interface ClientToServerEvents {
   'yt_room:play': (payload: { currentTime: number }) => void;
   'yt_room:pause': (payload: { currentTime: number }) => void;
   'yt_room:seek': (payload: { targetTime: number }) => void;
+  'yt_room:ad_state': (payload: { active: boolean; currentTime?: number }) => void;
   'yt_room:chat_send': (payload: { text: string; replyTo?: ChatReplyRef; stickerId?: string }) => void;
   'yt_room:chat_delete': (payload: { messageId: string }) => void;
   'room:join': (payload: { roomId: string; nickname: string; hostToken?: string }) => void;
@@ -384,6 +397,7 @@ export interface ServerToClientEvents {
   'yt_room:sync_play': (payload: { currentTime: number; serverTimestamp: number }) => void;
   'yt_room:sync_pause': (payload: { currentTime: number }) => void;
   'yt_room:sync_seek': (payload: { targetTime: number; serverTimestamp: number }) => void;
+  'yt_room:ad_wait_updated': (payload: { waitingUsers: AdWaitUser[] }) => void;
   'yt_room:chat_message': (message: ChatMessage) => void;
   'yt_room:chat_deleted': (payload: { messageId: string }) => void;
   'global_chat:message': (message: ChatMessage) => void;

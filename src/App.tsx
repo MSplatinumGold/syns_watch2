@@ -118,6 +118,10 @@ export default function App() {
   const [chatRoomUsers, setChatRoomUsers] = useState<AppUserPresence[]>([]);
   const [ytRoomState, setYtRoomState] = useState<YouTubeRoomState | null>(null);
   const [isCreatingYtRoom, setIsCreatingYtRoom] = useState(false);
+  const [betaSideTab, setBetaSideTab] = useState<'chat' | 'playlist' | 'users'>('chat');
+  const betaSideTabRef = useRef<'chat' | 'playlist' | 'users'>('chat');
+  betaSideTabRef.current = betaSideTab;
+  const [unreadBetaChatCount, setUnreadBetaChatCount] = useState(0);
   const ytCreateTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [qrModal, setQrModal] = useState<{ open: boolean; kind: InviteTargetKind; code: string }>({
     open: false,
@@ -158,6 +162,13 @@ export default function App() {
       return saved === null ? true : saved === 'true';
     } catch {
       return true;
+    }
+  });
+  const [showQuickEmojis, setShowQuickEmojis] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('watchparty_show_quick_emojis') === 'true';
+    } catch {
+      return false;
     }
   });
   const [videoDrawEnabled, setVideoDrawEnabled] = useState<boolean>(false);
@@ -323,6 +334,13 @@ export default function App() {
       localStorage.setItem('watchparty_ambilight', String(ambilightEnabled));
     } catch {}
   }, [ambilightEnabled]);
+
+  // Persist quick emojis strip preference (hidden by default)
+  useEffect(() => {
+    try {
+      localStorage.setItem('watchparty_show_quick_emojis', String(showQuickEmojis));
+    } catch {}
+  }, [showQuickEmojis]);
 
   // Persist video drawing brush color
   useEffect(() => {
@@ -908,6 +926,7 @@ export default function App() {
         prev
           ? {
               ...prev,
+              adWaitUsers: [],
               playbackState: {
                 isPlaying: true,
                 currentTime,
@@ -915,6 +934,12 @@ export default function App() {
               },
             }
           : prev
+      );
+    });
+
+    socket.on('yt_room:ad_wait_updated', ({ waitingUsers }) => {
+      setYtRoomState((prev) =>
+        prev ? { ...prev, adWaitUsers: waitingUsers || [] } : prev
       );
     });
 
@@ -958,12 +983,13 @@ export default function App() {
           messages: [...prev.messages, message].slice(-100),
         };
       });
-      if (
-        chatSoundEnabledRef.current &&
-        message.type !== 'system' &&
-        message.userId !== socket.id
-      ) {
-        playChatNotificationSound();
+      if (message.type !== 'system' && message.userId !== socket.id) {
+        if (activeAppTabRef.current !== 'beta' || betaSideTabRef.current !== 'chat') {
+          setUnreadBetaChatCount((c) => c + 1);
+        }
+        if (chatSoundEnabledRef.current) {
+          playChatNotificationSound();
+        }
       }
     });
 
@@ -1675,8 +1701,22 @@ export default function App() {
   }, []);
 
   const handleAddYtTrack = useCallback(
-    (videoId: string, title?: string, author?: string, playNow?: boolean) => {
-      socketRef.current?.emit('yt_room:add_track', { videoId, title, author, playNow });
+    (
+      videoId: string,
+      title?: string,
+      author?: string,
+      playNow?: boolean,
+      provider?: 'youtube' | 'rutube',
+      thumbnailUrl?: string
+    ) => {
+      socketRef.current?.emit('yt_room:add_track', {
+        videoId,
+        title,
+        author,
+        playNow,
+        provider,
+        thumbnailUrl,
+      });
     },
     []
   );
@@ -1739,6 +1779,10 @@ export default function App() {
         : prev
     );
     socketRef.current?.emit('yt_room:seek', { targetTime });
+  }, []);
+
+  const handleYtAdState = useCallback((active: boolean, currentTime?: number) => {
+    socketRef.current?.emit('yt_room:ad_state', { active, currentTime });
   }, []);
 
   const handleYtSendChat = useCallback(
@@ -2403,6 +2447,7 @@ export default function App() {
           roomId={roomId!}
           isHost={isHost}
           isKeyboardOpen={isKeyboardOpen}
+          showQuickEmojis={showQuickEmojis}
           typingNicknames={Object.values(typingUsers)}
           roomUploadProgress={roomUploadProgress}
           pinnedMessage={roomState?.pinnedMessage || null}
@@ -2415,6 +2460,7 @@ export default function App() {
           onSendFloatingEmoji={handleSendFloatingEmoji}
           onSeekToTimecode={handleSeek}
           onLocalMediaMessageSent={handleLocalMediaMessageSent}
+          onSetUserPrefix={handleSetUserPrefix}
           onOpenMechanics={handleOpenMechanics}
         />
       </div>
@@ -2476,8 +2522,6 @@ export default function App() {
           localTrackMismatches={localTrackMismatches}
           onTransferHost={handleTransferHost}
           onSetUserPrefix={handleSetUserPrefix}
-          onStartReadyCheck={handleStartReadyCheck}
-          isReadyCheckActive={Boolean(roomState?.readyCheck)}
         />
       </div>
     </div>
@@ -2554,6 +2598,19 @@ export default function App() {
         onChangeUiTheme={setUiTheme}
         ambilightEnabled={ambilightEnabled}
         onToggleAmbilight={setAmbilightEnabled}
+        showQuickEmojis={showQuickEmojis}
+        onToggleShowQuickEmojis={setShowQuickEmojis}
+        showVideoTabsInNavbar={isPortraitMode}
+        activeVideoTab={activeTab}
+        onSelectVideoTab={handleSelectTab}
+        unreadVideoChatCount={unreadChatCount}
+        activeBetaTab={betaSideTab}
+        onSelectBetaTab={(tab) => {
+          setBetaSideTab(tab);
+          if (tab === 'chat') setUnreadBetaChatCount(0);
+        }}
+        ytPlaylistCount={ytRoomState?.playlist.length || 0}
+        unreadBetaChatCount={unreadBetaChatCount}
         videoDrawEnabled={videoDrawEnabled}
         onToggleVideoDraw={setVideoDrawEnabled}
         videoDrawColor={videoDrawColor}
@@ -2696,7 +2753,6 @@ export default function App() {
             ambilightEnabled={ambilightEnabled}
             videoDrawEnabled={videoDrawEnabled}
             videoDrawColor={videoDrawColor}
-            readyCheck={roomState?.readyCheck || null}
             users={roomState?.users ?? EMPTY_USERS}
             currentUserId={socketId}
             onPlay={handlePlay}
@@ -2736,71 +2792,38 @@ export default function App() {
             subscribeRemoteDraw={subscribeRemoteDraw}
             onDisableVideoDraw={() => setVideoDrawEnabled(false)}
             onToggleTheater={isPortraitMode ? undefined : () => setIsTheaterMode((prev) => !prev)}
-            onStartReadyCheck={handleStartReadyCheck}
-            onCancelReadyCheck={handleCancelReadyCheck}
-            onConfirmReady={handleConfirmReady}
             onOpenParticipants={() => handleSelectTab('participants')}
           />
         </section>
 
-        {/* Portrait drag handle & quick resize controls */}
+        {/* Minimal portrait drag handle strip */}
         {isPortraitMode && !isKeyboardOpen && (
           <div
-            onPointerDown={(e) => {
-              if ((e.target as HTMLElement).closest('button')) return;
+            onPointerDown={() => {
               isResizingChatRef.current = true;
             }}
-            className="h-6 bg-neutral-900/95 border-y border-neutral-800/90 flex items-center justify-between px-2 shrink-0 touch-none cursor-row-resize select-none"
-            title="Потяните вверх или вниз, чтобы изменить размер чата"
+            onClick={() => {
+              if (isPortraitVideoCollapsed) {
+                setIsPortraitVideoCollapsed(false);
+                if (portraitVideoPercent < 18) setPortraitVideoPercent(30);
+              }
+            }}
+            className="h-4 bg-neutral-950/90 border-y border-neutral-800/70 flex items-center justify-center shrink-0 touch-none cursor-row-resize select-none"
+            title={
+              isPortraitVideoCollapsed
+                ? 'Нажмите или потяните вниз, чтобы показать видео'
+                : 'Потяните вверх или вниз, чтобы изменить размер экрана'
+            }
           >
-            <span className="text-[10px] text-neutral-500 font-medium">
-              {isPortraitVideoCollapsed ? 'Видео скрыто' : `Экран ${portraitVideoPercent}%`}
-            </span>
-
-            <div className="flex items-center gap-1 text-neutral-500">
-              <GripHorizontal className="w-4 h-4" />
-            </div>
-
-            <button
-              type="button"
-              onClick={() => {
-                if (isPortraitVideoCollapsed) {
-                  setIsPortraitVideoCollapsed(false);
-                  if (portraitVideoPercent < 18) setPortraitVideoPercent(30);
-                } else if (portraitVideoPercent > 22) {
-                  setPortraitVideoPercent(18);
-                } else {
-                  setIsPortraitVideoCollapsed(true);
-                }
-              }}
-              className="px-2 py-0.5 rounded bg-neutral-800 hover:bg-neutral-700 text-[10px] font-medium text-neutral-300 flex items-center gap-1 cursor-pointer"
-            >
-              {isPortraitVideoCollapsed ? (
-                <>
-                  <ChevronDown className="w-3 h-3 text-rose-400" />
-                  <span>Показать видео</span>
-                </>
-              ) : portraitVideoPercent > 22 ? (
-                <>
-                  <ChevronUp className="w-3 h-3 text-amber-400" />
-                  <span>Больше чата</span>
-                </>
-              ) : (
-                <>
-                  <ChevronUp className="w-3 h-3 text-rose-400" />
-                  <span>Скрыть видео</span>
-                </>
-              )}
-            </button>
+            <div
+              className={`w-10 h-1 rounded-full transition-colors ${
+                isPortraitVideoCollapsed ? 'bg-rose-500/80' : 'bg-neutral-600/80'
+              }`}
+            />
           </div>
         )}
 
-        {/* Portrait tab navigation */}
-        {isPortraitMode && !isTypingInPortraitChat && (
-          <div className="p-1.5 bg-neutral-950 border-b border-neutral-800 shrink-0">
-            {TabNavButtons}
-          </div>
-        )}
+        {/* Portrait tab navigation moved to top Navbar as icon-only buttons */}
 
         {/* Sidebar / Bottom Chat+Playlist+Participants Container (never unmounted) */}
         <aside
@@ -2864,6 +2887,7 @@ export default function App() {
             clockOffsetMs={clockOffsetMs}
             isLanModeActive={serverConfig.networkMode === 'lan'}
             isCreatingRoom={isCreatingYtRoom}
+            sideTab={betaSideTab}
             onCreateRoom={handleCreateYtRoom}
             onJoinRoom={handleJoinYtRoom}
             onAddTrack={handleAddYtTrack}
@@ -2872,6 +2896,7 @@ export default function App() {
             onPlay={handleYtPlay}
             onPause={handleYtPause}
             onSeek={handleYtSeek}
+            onAdStateChange={handleYtAdState}
             onSendChat={handleYtSendChat}
             onDeleteChat={handleYtDeleteChat}
           />

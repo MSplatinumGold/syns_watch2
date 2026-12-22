@@ -25,6 +25,7 @@ export interface StickerSyncState {
 }
 
 const STICKER_CATALOG_STORAGE_KEY = 'watchparty_sticker_catalog_v1';
+const PINNED_STICKER_PACKS_STORAGE_KEY = 'watchparty_pinned_sticker_packs_v1';
 
 function sanitizeCachedPacks(raw: unknown): StickerPack[] | null {
   if (!Array.isArray(raw) || raw.length === 0) return null;
@@ -50,9 +51,11 @@ function sanitizeCachedPacks(raw: unknown): StickerPack[] | null {
       });
     }
     if (stickers.length > 0) {
+      const normalizedName =
+        p.id === 'gelya' && p.name.trim().toLowerCase() === 'геля' ? 'Иное' : p.name;
       packs.push({
         id: p.id,
-        name: p.name,
+        name: normalizedName,
         count: stickers.length,
         stickers,
       });
@@ -256,4 +259,76 @@ export function useStickerSyncState(): StickerSyncState {
   }, []);
 
   return state;
+}
+
+// -----------------------------------------------------------------------------
+// Pinned Sticker Packs (persisted in localStorage)
+// -----------------------------------------------------------------------------
+let cachedPinnedPackIds: string[] | null = null;
+const pinnedPackListeners = new Set<(ids: string[]) => void>();
+
+function loadPinnedPackIds(): string[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(PINNED_STICKER_PACKS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((id): id is string => typeof id === 'string' && id.trim().length > 0);
+  } catch {
+    return [];
+  }
+}
+
+export function getPinnedStickerPackIds(): string[] {
+  if (!cachedPinnedPackIds) {
+    cachedPinnedPackIds = loadPinnedPackIds();
+  }
+  return cachedPinnedPackIds;
+}
+
+export function togglePinStickerPack(packId: string): boolean {
+  const current = getPinnedStickerPackIds();
+  const isAlreadyPinned = current.includes(packId);
+  const next = isAlreadyPinned
+    ? current.filter((id) => id !== packId)
+    : [packId, ...current];
+
+  cachedPinnedPackIds = next;
+  if (typeof window !== 'undefined') {
+    try {
+      localStorage.setItem(PINNED_STICKER_PACKS_STORAGE_KEY, JSON.stringify(next));
+    } catch {}
+  }
+  pinnedPackListeners.forEach((cb) => cb(next));
+  return !isAlreadyPinned;
+}
+
+export function sortStickerPacksWithPinned(
+  packs: StickerPack[],
+  pinnedIds: string[]
+): StickerPack[] {
+  if (pinnedIds.length === 0) return packs;
+  const rank = new Map<string, number>();
+  pinnedIds.forEach((id, idx) => rank.set(id, idx));
+  return [...packs].sort((a, b) => {
+    const ra = rank.has(a.id) ? rank.get(a.id)! : Number.MAX_SAFE_INTEGER;
+    const rb = rank.has(b.id) ? rank.get(b.id)! : Number.MAX_SAFE_INTEGER;
+    return ra - rb;
+  });
+}
+
+export function usePinnedStickerPackIds(): string[] {
+  const [pinnedIds, setPinnedIds] = useState<string[]>(() => getPinnedStickerPackIds());
+
+  useEffect(() => {
+    setPinnedIds(getPinnedStickerPackIds());
+    const listener = (next: string[]) => setPinnedIds(next);
+    pinnedPackListeners.add(listener);
+    return () => {
+      pinnedPackListeners.delete(listener);
+    };
+  }, []);
+
+  return pinnedIds;
 }

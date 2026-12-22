@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import {
   Send,
   Sticker,
@@ -22,6 +22,9 @@ import {
   Pin,
   PinOff,
   RefreshCw,
+  Tag,
+  User as UserIcon,
+  ChevronLeft,
 } from 'lucide-react';
 import type {
   ChatMessage,
@@ -33,7 +36,11 @@ import type {
 import type { MechanicsTabId } from '../utils/mechanics.ts';
 import { formatBytes, parseTime } from '../utils/format.ts';
 import {
+  getPinnedStickerPackIds,
   refreshStickerPacksFromServer,
+  sortStickerPacksWithPinned,
+  togglePinStickerPack,
+  usePinnedStickerPackIds,
   useStickerPacks,
   useStickerSyncState,
 } from '../utils/stickers.ts';
@@ -98,6 +105,23 @@ const CUTE_QUICK_ACTIONS = [
   { label: '❤️ Люблю', word: 'люблю' },
 ];
 
+const POPOVER_QUICK_ACTIONS = [
+  { label: '💋 Поцеловать', word: 'поцеловать' },
+  { label: '💋 В щёку', word: 'поцеловать в щеку' },
+  { label: '🫂 Обнять', word: 'обнять' },
+  { label: '🥹 Погладить', word: 'погладить' },
+  { label: '🧣 Укрыть', word: 'укрыть' },
+  { label: '🤝 За руку', word: 'взять за руку' },
+  { label: '👉 Буп', word: 'буп' },
+  { label: '🦷 Кусь', word: 'кусь' },
+  { label: '🤭 Пощекотать', word: 'пощекотать' },
+  { label: '🍽️ Покормить', word: 'покормить' },
+  { label: '☕ Чаю', word: 'напоить' },
+  { label: '❤️ Люблю', word: 'люблю' },
+];
+
+const PRESET_PREFIXES = ['🎬 Киноман', '🐱 Котик', '👑 Легенда', '🔥 Босс', '😴 Сонный'];
+
 const maskSpoilersPreview = (text: string) =>
   text.replace(/\|\|[\s\S]+?\|\|/g, '[спойлер]');
 
@@ -148,6 +172,7 @@ interface ChatPanelProps {
   roomId: string;
   isHost?: boolean;
   isKeyboardOpen?: boolean;
+  showQuickEmojis?: boolean;
   typingNicknames?: string[];
   roomUploadProgress?: RoomUploadProgress | null;
   pinnedMessage?: PinnedChatMessage | null;
@@ -160,6 +185,7 @@ interface ChatPanelProps {
   onSendFloatingEmoji?: (emoji: string) => void;
   onSeekToTimecode?: (seconds: number) => void;
   onLocalMediaMessageSent?: (message: ChatMessage) => void;
+  onSetUserPrefix?: (targetUserId: string, prefix: string) => void;
   onOpenMechanics?: (tab?: MechanicsTabId) => void;
 }
 
@@ -173,6 +199,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   roomId,
   isHost = false,
   isKeyboardOpen = false,
+  showQuickEmojis = false,
   typingNicknames = [],
   roomUploadProgress = null,
   pinnedMessage = null,
@@ -185,15 +212,21 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   onSendFloatingEmoji,
   onSeekToTimecode,
   onLocalMediaMessageSent,
-  onOpenMechanics,
+  onSetUserPrefix,
 }) => {
   const stickerPacks = useStickerPacks();
+  const pinnedPackIds = usePinnedStickerPackIds();
+  const orderedStickerPacks = useMemo(
+    () => sortStickerPacksWithPinned(stickerPacks, pinnedPackIds),
+    [stickerPacks, pinnedPackIds]
+  );
   const stickerSync = useStickerSyncState();
   const [text, setText] = useState('');
   const [showStickerPicker, setShowStickerPicker] = useState(false);
-  const [activeStickerPackId, setActiveStickerPackId] = useState<string>(
-    () => stickerPacks[0]?.id || 'persik'
-  );
+  const [activeStickerPackId, setActiveStickerPackId] = useState<string>(() => {
+    const pinned = getPinnedStickerPackIds();
+    return pinned[0] || stickerPacks[0]?.id || 'persik';
+  });
   const [pendingFile, setPendingFile] = useState<File | null>(null);
   const [pendingPreviewUrl, setPendingPreviewUrl] = useState<string | null>(null);
   const [isUploadingMedia, setIsUploadingMedia] = useState(false);
@@ -205,8 +238,13 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
   const [isScrolledUp, setIsScrolledUp] = useState(false);
   const [unreadInFeed, setUnreadInFeed] = useState(0);
+  const [showMemberMenu, setShowMemberMenu] = useState(false);
+  const [selectedMemberId, setSelectedMemberId] = useState<string | null>(null);
+  const [memberPrefixInput, setMemberPrefixInput] = useState('');
+  const [prefixSavedFlash, setPrefixSavedFlash] = useState(false);
 
   const containerRef = useRef<HTMLDivElement>(null);
+  const memberMenuRef = useRef<HTMLDivElement>(null);
   const mediaInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const isNearBottomRef = useRef(true);
@@ -515,6 +553,65 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
     setReplyingTo(null);
   };
 
+  useEffect(() => {
+    if (!showMemberMenu) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (memberMenuRef.current && !memberMenuRef.current.contains(e.target as Node)) {
+        setShowMemberMenu(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, [showMemberMenu]);
+
+  const userList = useMemo(() => Object.values(users), [users]);
+  const selectedMember = selectedMemberId ? users[selectedMemberId] || null : null;
+
+  const openMemberMenu = () => {
+    setShowMemberMenu((prev) => {
+      const next = !prev;
+      if (next) {
+        const others = userList.filter((u) => u.id !== currentUserId);
+        if (others.length === 1) {
+          setSelectedMemberId(others[0].id);
+          setMemberPrefixInput(others[0].prefix || '');
+        } else {
+          setSelectedMemberId(null);
+          setMemberPrefixInput('');
+        }
+        setPrefixSavedFlash(false);
+      }
+      return next;
+    });
+  };
+
+  const handleSelectMember = (target: User) => {
+    setSelectedMemberId(target.id);
+    setMemberPrefixInput(target.prefix || '');
+    setPrefixSavedFlash(false);
+  };
+
+  const handleActionOnMember = (target: User, word: string) => {
+    const lastMsgFromTarget = [...messages].reverse().find((m) => m.userId === target.id);
+    const replyRef: ChatReplyRef = lastMsgFromTarget
+      ? toReplyRef(lastMsgFromTarget)
+      : {
+          id: `action-${target.id}`,
+          userId: target.id,
+          nickname: target.nickname,
+          text: '',
+        };
+    onSendMessage(word, replyRef);
+    setShowMemberMenu(false);
+  };
+
+  const handleSaveMemberPrefix = (targetUserId: string, value: string) => {
+    if (!onSetUserPrefix) return;
+    onSetUserPrefix(targetUserId, value.trim().slice(0, 18));
+    setPrefixSavedFlash(true);
+    setTimeout(() => setPrefixSavedFlash(false), 1400);
+  };
+
   const handleQuickEmoji = (emoji: string) => {
     if (onSendFloatingEmoji) {
       onSendFloatingEmoji(emoji);
@@ -614,26 +711,6 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
         </div>
       )}
 
-      {/* Slim Chat Top Bar with quick link to Mechanics / RP Guide */}
-      {!isKeyboardOpen && (
-        <div className="px-3 py-1.5 bg-neutral-950/60 border-b border-neutral-800/80 flex items-center justify-between shrink-0 relative">
-          <span className="text-[11px] font-medium text-neutral-400 select-none">
-            Чат комнаты
-          </span>
-          {onOpenMechanics && (
-            <button
-              type="button"
-              onClick={() => onOpenMechanics('rp')}
-              className="px-2 py-0.5 rounded-lg border bg-neutral-900 hover:bg-neutral-800 border-neutral-800 text-neutral-400 hover:text-amber-300 flex items-center gap-1 text-[10px] font-medium transition cursor-pointer"
-              title="Открыть справочник RP-действий и механик"
-            >
-              <Sparkles className="w-3 h-3 text-amber-400" />
-              <span>Действия</span>
-            </button>
-          )}
-        </div>
-      )}
-
       {/* Host Pinned Message Banner */}
       {pinnedMessage && !isKeyboardOpen && (
         <div
@@ -721,6 +798,221 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
 
       {/* Messages Feed (collapsed when mobile keyboard is open so video stays visible) */}
       <div className={isKeyboardOpen ? 'hidden' : 'relative flex-1 min-h-0 flex flex-col'}>
+      {/* Floating top-right participant quick-actions button & popover */}
+      <div ref={memberMenuRef} className="absolute top-2.5 right-2.5 z-20">
+        <button
+          type="button"
+          onClick={openMemberMenu}
+          aria-expanded={showMemberMenu}
+          aria-label="Участники и быстрые действия"
+          title="Выбрать участника: действия и префикс"
+          className={`relative w-8 h-8 rounded-xl border backdrop-blur-md shadow-lg flex items-center justify-center transition cursor-pointer ${
+            showMemberMenu
+              ? 'bg-rose-500/20 border-rose-500/50 text-rose-300'
+              : 'bg-neutral-900/90 hover:bg-neutral-800 border-neutral-700/80 text-neutral-300 hover:text-white'
+          }`}
+        >
+          <UserIcon className="w-4 h-4 shrink-0" />
+          {userList.length > 1 && (
+            <span className="absolute -bottom-1 -right-1 min-w-[14px] h-[14px] px-0.5 rounded-full bg-emerald-500 text-neutral-950 text-[9px] font-bold font-mono tabular-nums flex items-center justify-center leading-none border border-neutral-900">
+              {userList.length}
+            </span>
+          )}
+        </button>
+
+        {showMemberMenu && (
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="absolute right-0 top-full mt-2 w-72 max-w-[calc(100vw-2rem)] bg-neutral-900/95 backdrop-blur-md border border-neutral-700/80 rounded-2xl shadow-2xl overflow-hidden text-left"
+          >
+            {/* Header */}
+            <div className="px-3 py-2 bg-neutral-950/70 border-b border-neutral-800 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 min-w-0">
+                {selectedMember ? (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedMemberId(null)}
+                    className="p-0.5 rounded-md hover:bg-neutral-800 text-neutral-400 hover:text-white transition cursor-pointer shrink-0"
+                    title="К списку участников"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                  </button>
+                ) : (
+                  <UserIcon className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                )}
+                <span className="text-xs font-semibold text-white truncate">
+                  {selectedMember ? selectedMember.nickname : 'Участники в сети'}
+                </span>
+                {!selectedMember && (
+                  <span className="text-[10px] font-mono tabular-nums px-1.5 py-0.2 rounded-full bg-neutral-800 text-neutral-400 shrink-0">
+                    {userList.length}
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowMemberMenu(false)}
+                className="p-1 rounded-lg hover:bg-neutral-800 text-neutral-400 hover:text-white transition cursor-pointer shrink-0"
+                title="Закрыть"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            {!selectedMember ? (
+              <div className="p-2 max-h-64 overflow-y-auto space-y-1">
+                {userList.map((u) => {
+                  const isMe = u.id === currentUserId;
+                  const isUserHost = u.id === hostId || u.isHost;
+                  return (
+                    <button
+                      key={u.id}
+                      type="button"
+                      onClick={() => handleSelectMember(u)}
+                      className="w-full px-2.5 py-2 rounded-xl bg-neutral-950/60 hover:bg-neutral-800 border border-neutral-800/80 hover:border-neutral-700 transition cursor-pointer flex items-center justify-between gap-2 text-left"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
+                        <div className="flex items-center flex-wrap gap-1 min-w-0">
+                          {u.prefix && (
+                            <span className="text-[9px] px-1.5 py-0.2 rounded bg-fuchsia-500/20 text-fuchsia-300 font-semibold border border-fuchsia-400/35 max-w-[90px] truncate">
+                              {u.prefix}
+                            </span>
+                          )}
+                          <span className="text-xs font-medium text-white truncate">
+                            {u.nickname}
+                          </span>
+                          {isMe && (
+                            <span className="text-[9px] px-1 rounded bg-neutral-700 text-neutral-300">
+                              Вы
+                            </span>
+                          )}
+                          {isUserHost && (
+                            <Crown className="w-3 h-3 fill-amber-400 text-amber-400 shrink-0" />
+                          )}
+                        </div>
+                      </div>
+                      <span className="text-[10px] text-neutral-500 shrink-0">→</span>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="p-2.5 space-y-2.5 max-h-80 overflow-y-auto">
+                {/* Selected user info badges */}
+                <div className="flex items-center flex-wrap gap-1.5">
+                  <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
+                  {selectedMember.prefix && (
+                    <span className="text-[10px] px-1.5 py-0.2 rounded bg-fuchsia-500/20 text-fuchsia-300 font-semibold border border-fuchsia-400/40 max-w-[140px] truncate">
+                      {selectedMember.prefix}
+                    </span>
+                  )}
+                  {selectedMember.id === currentUserId && (
+                    <span className="text-[10px] px-1.5 py-0.2 rounded bg-neutral-700 text-neutral-300">
+                      Это вы
+                    </span>
+                  )}
+                  {(selectedMember.id === hostId || selectedMember.isHost) && (
+                    <span className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.2 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30 font-semibold">
+                      <Crown className="w-2.5 h-2.5 fill-amber-400" /> Хост
+                    </span>
+                  )}
+                </div>
+
+                {/* Preset RP Actions */}
+                {selectedMember.id !== currentUserId && (
+                  <div className="space-y-1.5">
+                    <div className="text-[10px] uppercase tracking-wider font-semibold text-neutral-500">
+                      Быстрые действия
+                    </div>
+                    <div className="grid grid-cols-2 gap-1">
+                      {POPOVER_QUICK_ACTIONS.map((act) => (
+                        <button
+                          key={act.word}
+                          type="button"
+                          onClick={() => handleActionOnMember(selectedMember, act.word)}
+                          className="px-2 py-1.5 rounded-lg bg-neutral-950/80 hover:bg-rose-600/25 border border-neutral-800 hover:border-rose-500/40 text-[11px] font-medium text-neutral-200 hover:text-white transition active:scale-95 cursor-pointer text-left truncate"
+                        >
+                          {act.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Prefix Assignment */}
+                {onSetUserPrefix && (
+                  <div className="pt-2 border-t border-neutral-800 space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[10px] uppercase tracking-wider font-semibold text-neutral-500 flex items-center gap-1">
+                        <Tag className="w-3 h-3 text-fuchsia-400" />
+                        Префикс
+                      </span>
+                      {prefixSavedFlash && (
+                        <span className="text-[10px] text-emerald-400 font-medium">
+                          Сохранено
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <input
+                        type="text"
+                        maxLength={18}
+                        value={memberPrefixInput}
+                        onChange={(e) => setMemberPrefixInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            handleSaveMemberPrefix(selectedMember.id, memberPrefixInput);
+                          }
+                        }}
+                        placeholder="До 18 симв..."
+                        className="flex-1 min-w-0 bg-neutral-950 border border-neutral-700 focus:border-fuchsia-500 text-white placeholder-neutral-500 text-xs rounded-lg px-2 py-1 outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => handleSaveMemberPrefix(selectedMember.id, memberPrefixInput)}
+                        className="p-1.5 rounded-lg bg-fuchsia-600 hover:bg-fuchsia-500 text-white cursor-pointer shrink-0"
+                        title="Сохранить префикс"
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                      </button>
+                      {selectedMember.prefix && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMemberPrefixInput('');
+                            handleSaveMemberPrefix(selectedMember.id, '');
+                          }}
+                          className="p-1.5 rounded-lg bg-neutral-800 hover:bg-rose-950/70 text-rose-400 border border-neutral-700 cursor-pointer shrink-0"
+                          title="Убрать префикс"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap gap-1">
+                      {PRESET_PREFIXES.map((preset) => (
+                        <button
+                          key={preset}
+                          type="button"
+                          onClick={() => {
+                            setMemberPrefixInput(preset);
+                            handleSaveMemberPrefix(selectedMember.id, preset);
+                          }}
+                          className="px-1.5 py-0.5 rounded-md bg-neutral-800/90 hover:bg-fuchsia-500/20 border border-neutral-700 hover:border-fuchsia-400/40 text-[10px] text-neutral-300 cursor-pointer"
+                        >
+                          {preset}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
       <div
         ref={containerRef}
         onScroll={handleScroll}
@@ -1150,28 +1442,26 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
         </div>
       )}
 
-      {/* Quick Floating Emoji Row (hidden when mobile keyboard is open) */}
-      <div
-        className={`px-3 py-1.5 bg-neutral-950/80 border-t border-neutral-800/80 items-center justify-between gap-1 overflow-x-auto shrink-0 ${
-          isKeyboardOpen ? 'hidden' : 'flex'
-        }`}
-      >
-        <span className="text-[10px] uppercase font-bold tracking-wider text-neutral-500 mr-1 select-none">
-          Эмоции
-        </span>
-        <div className="flex items-center gap-1">
-          {QUICK_EMOJIS.map((emoji) => (
-            <button
-              key={emoji}
-              onClick={() => handleQuickEmoji(emoji)}
-              className="w-7 h-7 rounded-lg hover:bg-neutral-800 active:scale-110 transition flex items-center justify-center text-sm cursor-pointer select-none"
-              title={`Запустить ${emoji} поверх видео`}
-            >
-              {emoji}
-            </button>
-          ))}
+      {/* Quick Floating Emoji Row (disabled by default; toggle in Settings) */}
+      {showQuickEmojis && !isKeyboardOpen && (
+        <div className="px-3 py-1.5 bg-neutral-950/80 border-t border-neutral-800/80 flex items-center justify-between gap-1 overflow-x-auto shrink-0">
+          <span className="text-[10px] uppercase font-bold tracking-wider text-neutral-500 mr-1 select-none">
+            Эмоции
+          </span>
+          <div className="flex items-center gap-1">
+            {QUICK_EMOJIS.map((emoji) => (
+              <button
+                key={emoji}
+                onClick={() => handleQuickEmoji(emoji)}
+                className="w-7 h-7 rounded-lg hover:bg-neutral-800 active:scale-110 transition flex items-center justify-center text-sm cursor-pointer select-none"
+                title={`Запустить ${emoji} поверх видео`}
+              >
+                {emoji}
+              </button>
+            ))}
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Input Box - strictly fixed in visible screen area */}
       <div
@@ -1320,8 +1610,9 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
         {/* Telegram-style Multi-Pack Sticker Picker Popup */}
         {showStickerPicker && (() => {
           const activePack =
-            stickerPacks.find((p) => p.id === activeStickerPackId) || stickerPacks[0];
+            orderedStickerPacks.find((p) => p.id === activeStickerPackId) || orderedStickerPacks[0];
           if (!activePack) return null;
+          const isActivePackPinned = pinnedPackIds.includes(activePack.id);
           return (
             <div
               onClick={(e) => e.stopPropagation()}
@@ -1329,18 +1620,21 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
             >
               {/* Pack Thumbnail Strip (like Telegram) */}
               <div className="px-2 pt-2 pb-1.5 border-b border-neutral-800/90 flex items-center gap-1 overflow-x-auto bg-neutral-950/60">
-                {stickerPacks.map((pack) => {
+                {orderedStickerPacks.map((pack) => {
                   const isActive = pack.id === activePack.id;
+                  const isPinned = pinnedPackIds.includes(pack.id);
                   const thumb = pack.stickers[0];
                   return (
                     <button
                       key={pack.id}
                       type="button"
                       onClick={() => setActiveStickerPackId(pack.id)}
-                      title={pack.name}
-                      className={`w-9 h-9 p-1 rounded-xl border shrink-0 transition flex items-center justify-center cursor-pointer ${
+                      title={isPinned ? `${pack.name} (закреплён)` : pack.name}
+                      className={`relative w-9 h-9 p-1 rounded-xl border shrink-0 transition flex items-center justify-center cursor-pointer ${
                         isActive
                           ? 'bg-amber-500/20 border-amber-500/60 shadow-sm'
+                          : isPinned
+                          ? 'bg-neutral-900 border-amber-500/35 hover:bg-neutral-800'
                           : 'bg-neutral-900/80 border-transparent hover:bg-neutral-800'
                       }`}
                     >
@@ -1351,6 +1645,11 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                           alt={pack.name}
                           className="w-full h-full object-contain"
                         />
+                      )}
+                      {isPinned && (
+                        <span className="absolute -top-0.5 -right-0.5 w-3.5 h-3.5 rounded-full bg-neutral-950 border border-amber-500/60 flex items-center justify-center pointer-events-none">
+                          <Pin className="w-2 h-2 text-amber-400" />
+                        </span>
                       )}
                     </button>
                   );
@@ -1376,6 +1675,22 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                   )}
                 </div>
                 <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => togglePinStickerPack(activePack.id)}
+                    className={`p-1 rounded-lg transition cursor-pointer ${
+                      isActivePackPinned
+                        ? 'bg-amber-500/15 text-amber-400 hover:bg-amber-500/25'
+                        : 'hover:bg-neutral-800 text-neutral-400 hover:text-amber-300'
+                    }`}
+                    title={isActivePackPinned ? 'Открепить стикерпак' : 'Закрепить стикерпак в начале'}
+                  >
+                    {isActivePackPinned ? (
+                      <PinOff className="w-3.5 h-3.5" />
+                    ) : (
+                      <Pin className="w-3.5 h-3.5" />
+                    )}
+                  </button>
                   <button
                     type="button"
                     onClick={() => void refreshStickerPacksFromServer()}
@@ -1435,36 +1750,25 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
           className="hidden"
         />
 
-        <div className="flex items-end gap-1.5 sm:gap-2">
+        <div
+          className={`flex items-end gap-0.5 rounded-2xl border bg-neutral-900 px-1.5 py-1 transition ${
+            editingMessage
+              ? 'border-amber-500/70 focus-within:border-amber-400'
+              : 'border-neutral-800 focus-within:border-neutral-600'
+          }`}
+        >
           <button
             type="button"
             disabled={isUploadingMedia || Boolean(editingMessage)}
             onClick={() => mediaInputRef.current?.click()}
-            className={`p-2 rounded-xl border transition cursor-pointer shrink-0 disabled:opacity-40 ${
+            className={`p-2 rounded-xl transition cursor-pointer shrink-0 disabled:opacity-35 ${
               pendingFile
-                ? 'bg-rose-500/20 border-rose-500/50 text-rose-400'
-                : 'bg-neutral-800 border-neutral-700 text-neutral-400 hover:text-white'
+                ? 'text-rose-400 hover:bg-neutral-800/70'
+                : 'text-neutral-400 hover:text-white hover:bg-neutral-800/70'
             }`}
             title="Прикрепить медиа (фото, GIF, видео, аудио до 10 МБ)"
           >
-            <Paperclip className="w-4 h-4" />
-          </button>
-
-          <button
-            type="button"
-            disabled={Boolean(editingMessage)}
-            onClick={(e) => {
-              e.stopPropagation();
-              setShowStickerPicker((prev) => !prev);
-            }}
-            className={`p-2 rounded-xl border transition cursor-pointer shrink-0 disabled:opacity-40 ${
-              showStickerPicker
-                ? 'bg-amber-500/20 border-amber-500/50 text-amber-400'
-                : 'bg-neutral-800 border-neutral-700 text-neutral-400 hover:text-white'
-            }`}
-            title="Стикеры"
-          >
-            <Sticker className="w-4 h-4" />
+            <Paperclip className="w-5 h-5" />
           </button>
 
           {/* Using textarea instead of form+input prevents Chrome Android Password/Card/Address autofill bar */}
@@ -1481,7 +1785,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                 ? 'Изменить текст сообщения...'
                 : pendingFile
                 ? 'Подпись (необязательно)...'
-                : 'Написать в чат...'
+                : 'Написать сообщение...'
             }
             value={text}
             onChange={(e) => {
@@ -1521,12 +1825,25 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                 if (el) el.scrollTop = el.scrollHeight;
               }, 150);
             }}
-            className={`flex-1 min-w-0 bg-neutral-900 border ${
-              editingMessage
-                ? 'border-amber-500/70 focus:border-amber-400'
-                : 'border-neutral-700 focus:border-rose-500'
-            } text-neutral-200 placeholder-neutral-500 text-base sm:text-xs md:text-sm rounded-xl px-3 py-1.5 sm:py-2 outline-none transition resize-none overflow-y-auto max-h-[84px] leading-snug`}
+            className="flex-1 min-w-0 bg-transparent text-neutral-100 placeholder-neutral-500 text-base sm:text-xs md:text-sm px-1.5 py-2 outline-none resize-none overflow-y-auto max-h-[84px] leading-snug"
           />
+
+          <button
+            type="button"
+            disabled={Boolean(editingMessage)}
+            onClick={(e) => {
+              e.stopPropagation();
+              setShowStickerPicker((prev) => !prev);
+            }}
+            className={`p-2 rounded-xl transition cursor-pointer shrink-0 disabled:opacity-35 ${
+              showStickerPicker
+                ? 'text-amber-400 hover:bg-neutral-800/70'
+                : 'text-neutral-400 hover:text-white hover:bg-neutral-800/70'
+            }`}
+            title="Стикеры"
+          >
+            <Sticker className="w-5 h-5" />
+          </button>
 
           <button
             type="button"
@@ -1537,19 +1854,19 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                 ? !text.trim() && !(editingMessage.media && !editingMessage.media.expired)
                 : !text.trim() && !pendingFile)
             }
-            className={`p-2 rounded-xl text-white transition shadow cursor-pointer shrink-0 disabled:opacity-40 ${
+            className={`p-2 rounded-xl transition cursor-pointer shrink-0 disabled:opacity-30 ${
               editingMessage
-                ? 'bg-amber-600 hover:bg-amber-500 disabled:hover:bg-amber-600'
-                : 'bg-rose-600 hover:bg-rose-500 disabled:hover:bg-rose-600'
+                ? 'text-amber-400 hover:bg-amber-500/15'
+                : 'text-rose-400 hover:text-rose-300 hover:bg-rose-500/15'
             }`}
             title={editingMessage ? 'Сохранить изменения (Enter)' : 'Отправить (Enter)'}
           >
             {isUploadingMedia ? (
-              <Loader2 className="w-4 h-4 animate-spin" />
+              <Loader2 className="w-5 h-5 animate-spin" />
             ) : editingMessage ? (
-              <Check className="w-4 h-4" />
+              <Check className="w-5 h-5" />
             ) : (
-              <Send className="w-4 h-4" />
+              <Send className="w-5 h-5" />
             )}
           </button>
         </div>

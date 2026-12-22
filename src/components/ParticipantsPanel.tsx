@@ -17,7 +17,7 @@ import type { PlaylistItem, User } from '../types/watchparty.ts';
 import type { PeerConnectionStatus } from '../hooks/useVoiceChat.ts';
 import { formatTime, copyToClipboard } from '../utils/format.ts';
 
-const PRESET_PREFIXES = ['🍿 Киноман', '🐱 Котик', '👑 Легенда', '🔥 Босс', '😴 Сонный'];
+const PRESET_PREFIXES = ['🎬 Киноман', '🐱 Котик', '👑 Легенда', '🔥 Босс', '😴 Сонный'];
 
 interface ParticipantsPanelProps {
   users: Record<string, User>;
@@ -39,8 +39,6 @@ interface ParticipantsPanelProps {
   onChangePeerVolume?: (peerId: string, volume: number) => void;
   onTransferHost: (newHostUserId: string) => void;
   onSetUserPrefix: (targetUserId: string, prefix: string) => void;
-  onStartReadyCheck?: () => void;
-  isReadyCheckActive?: boolean;
 }
 
 export const ParticipantsPanel: React.FC<ParticipantsPanelProps> = ({
@@ -63,8 +61,6 @@ export const ParticipantsPanel: React.FC<ParticipantsPanelProps> = ({
   onChangePeerVolume,
   onTransferHost,
   onSetUserPrefix,
-  onStartReadyCheck,
-  isReadyCheckActive = false,
 }) => {
   const [copied, setCopied] = useState(false);
   const [editingPrefixUserId, setEditingPrefixUserId] = useState<string | null>(null);
@@ -132,21 +128,6 @@ export const ParticipantsPanel: React.FC<ParticipantsPanelProps> = ({
         </div>
 
         <div className="flex items-center gap-1.5">
-          {isHost && onStartReadyCheck && (
-            <button
-              type="button"
-              onClick={onStartReadyCheck}
-              className={`px-2 py-1 rounded-lg text-xs font-medium flex items-center gap-1 transition border cursor-pointer ${
-                isReadyCheckActive
-                  ? 'bg-amber-500/20 border-amber-500/50 text-amber-300'
-                  : 'bg-neutral-800 hover:bg-neutral-700 text-neutral-300 hover:text-amber-300 border-neutral-700/60'
-              }`}
-              title="Запустить проверку готовности «Все на месте? 🍿»"
-            >
-              <span>🍿</span>
-              <span className="hidden sm:inline">Готовность</span>
-            </button>
-          )}
 
           <button
             onClick={handleCopyLink}
