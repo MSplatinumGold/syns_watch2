@@ -23,8 +23,7 @@ interface RainDrop {
   y: number;
   len: number;
   vy: number;
-  alpha: number;
-  width: number;
+  bucket: 0 | 1; // 0 = faint far drop, 1 = crisp near drop (batched draw calls)
 }
 
 interface RainRipple {
@@ -42,7 +41,7 @@ interface Star {
   speed: number;
   twinklePhase: number;
   twinkleSpeed: number;
-  color: string;
+  colorIdx: 0 | 1 | 2;
 }
 
 interface Comet {
@@ -65,43 +64,61 @@ interface Petal {
   vRot: number;
   swayPhase: number;
   alpha: number;
-  tint: string;
-  flipPhase: number;
-  flipSpeed: number;
+  spriteIdx: number;
 }
 
-function drawCrystalSnowflake(ctx: CanvasRenderingContext2D, r: number) {
-  ctx.beginPath();
+// Pre-render a crisp crystal snowflake sprite once offscreen (zero per-frame vector stroking)
+function createSnowflakeSprite(size: number): HTMLCanvasElement {
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const g = c.getContext('2d');
+  if (!g) return c;
+  const half = size / 2;
+  const r = half - 2;
+  g.translate(half, half);
+  g.strokeStyle = 'rgba(240, 249, 255, 0.95)';
+  g.lineWidth = 1.4;
+  g.lineCap = 'round';
+  g.beginPath();
   for (let i = 0; i < 6; i++) {
     const angle = (i * Math.PI) / 3;
     const cos = Math.cos(angle);
     const sin = Math.sin(angle);
-    ctx.moveTo(0, 0);
-    ctx.lineTo(cos * r, sin * r);
-    // Tiny side branches
+    g.moveTo(0, 0);
+    g.lineTo(cos * r, sin * r);
     const bx = cos * r * 0.58;
     const by = sin * r * 0.58;
-    const branchLen = r * 0.34;
-    const leftAngle = angle - 0.55;
-    const rightAngle = angle + 0.55;
-    ctx.moveTo(bx, by);
-    ctx.lineTo(bx + Math.cos(leftAngle) * branchLen, by + Math.sin(leftAngle) * branchLen);
-    ctx.moveTo(bx, by);
-    ctx.lineTo(bx + Math.cos(rightAngle) * branchLen, by + Math.sin(rightAngle) * branchLen);
+    const bl = r * 0.34;
+    g.moveTo(bx, by);
+    g.lineTo(bx + Math.cos(angle - 0.55) * bl, by + Math.sin(angle - 0.55) * bl);
+    g.moveTo(bx, by);
+    g.lineTo(bx + Math.cos(angle + 0.55) * bl, by + Math.sin(angle + 0.55) * bl);
   }
-  ctx.stroke();
+  g.stroke();
+  return c;
 }
 
-function drawSakuraPetal(ctx: CanvasRenderingContext2D, size: number) {
-  // Authentic cherry-blossom petal shape with notched cleft tip
-  ctx.beginPath();
-  ctx.moveTo(0, size * 0.85);
-  ctx.bezierCurveTo(-size * 0.95, size * 0.35, -size * 0.9, -size * 0.65, -size * 0.22, -size * 0.9);
-  ctx.lineTo(0, -size * 0.62);
-  ctx.lineTo(size * 0.22, -size * 0.9);
-  ctx.bezierCurveTo(size * 0.9, -size * 0.65, size * 0.95, size * 0.35, 0, size * 0.85);
-  ctx.closePath();
-  ctx.fill();
+// Pre-render notched sakura petal sprites once offscreen (replaces per-frame bezier fills)
+function createSakuraPetalSprite(tint: string, size = 24): HTMLCanvasElement {
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const g = c.getContext('2d');
+  if (!g) return c;
+  const half = size / 2;
+  const s = half * 0.85;
+  g.translate(half, half);
+  g.fillStyle = tint;
+  g.beginPath();
+  g.moveTo(0, s * 0.85);
+  g.bezierCurveTo(-s * 0.95, s * 0.35, -s * 0.9, -s * 0.65, -s * 0.22, -s * 0.9);
+  g.lineTo(0, -s * 0.62);
+  g.lineTo(s * 0.22, -s * 0.9);
+  g.bezierCurveTo(s * 0.9, -s * 0.65, s * 0.95, s * 0.35, 0, s * 0.85);
+  g.closePath();
+  g.fill();
+  return c;
 }
 
 export const AnimatedThemeOverlay: React.FC<AnimatedThemeOverlayProps> = ({ theme }) => {
@@ -112,74 +129,84 @@ export const AnimatedThemeOverlay: React.FC<AnimatedThemeOverlayProps> = ({ them
     if (!isAnimated) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const ctx = canvas.getContext('2d');
+    const ctx = canvas.getContext('2d', { alpha: true });
     if (!ctx) return;
+
+    // Aurora ribbons are soft and slow, so half-resolution canvas at 20 FPS looks identical at ~1/12 GPU cost.
+    const isAurora = theme === 'aurora';
+    const scaleFactor = isAurora ? 0.5 : 1.0;
+    const frameIntervalMs = isAurora ? 50 : 33.3; // 20 FPS for aurora, 30 FPS for particles
 
     let width = 0;
     let height = 0;
     let rafId = 0;
-    let lastTs = performance.now();
+    let lastDrawTs = performance.now();
     let elapsedSec = 0;
+    let stopped = false;
 
     const resize = () => {
-      const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
-      width = window.innerWidth;
-      height = window.innerHeight;
-      canvas.width = Math.max(1, Math.floor(width * dpr));
-      canvas.height = Math.max(1, Math.floor(height * dpr));
-      canvas.style.width = `${width}px`;
-      canvas.style.height = `${height}px`;
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      // Strictly cap at 1.0 (or 0.5 for aurora) so high-DPI / 4K screens don't multiply GPU fill-rate by 2.25x–4x
+      width = Math.max(1, Math.floor(window.innerWidth * scaleFactor));
+      height = Math.max(1, Math.floor(window.innerHeight * scaleFactor));
+      canvas.width = width;
+      canvas.height = height;
+      canvas.style.width = `${window.innerWidth}px`;
+      canvas.style.height = `${window.innerHeight}px`;
     };
 
     resize();
     window.addEventListener('resize', resize);
 
-    // Initialize particles per theme
+    // Pre-rendered tiny bitmap sprites (created once per theme switch)
+    const snowflakeSprite = theme === 'newyear' ? createSnowflakeSprite(24) : null;
+    const petalTints = ['#fbcfe8', '#f9a8d4', '#f472b6'];
+    const petalSprites =
+      theme === 'sakura' ? petalTints.map((t) => createSakuraPetalSprite(t, 24)) : [];
+
+    // Tuned particle counts for lush visuals with minimal CPU/GPU cost
     const snowflakes: SnowFlake[] =
       theme === 'newyear'
-        ? Array.from({ length: 84 }, (_, idx) => {
+        ? Array.from({ length: 56 }, (_, idx) => {
             const crystal = idx % 4 === 0;
             return {
               x: Math.random() * width,
               y: Math.random() * height,
-              r: crystal ? 4 + Math.random() * 4.5 : 1.3 + Math.random() * 2.8,
-              vy: 20 + Math.random() * 42,
-              vx: (Math.random() - 0.5) * 16,
+              r: crystal ? 5.5 + Math.random() * 4.5 : 1.3 + Math.random() * 2.5,
+              vy: 20 + Math.random() * 38,
+              vx: (Math.random() - 0.5) * 14,
               phase: Math.random() * Math.PI * 2,
-              alpha: crystal ? 0.5 + Math.random() * 0.42 : 0.42 + Math.random() * 0.52,
+              alpha: crystal ? 0.55 + Math.random() * 0.35 : 0.45 + Math.random() * 0.45,
               crystal,
               rot: Math.random() * Math.PI * 2,
-              vRot: (Math.random() - 0.5) * 0.9,
+              vRot: (Math.random() - 0.5) * 0.75,
             };
           })
         : [];
 
     const raindrops: RainDrop[] =
       theme === 'rain'
-        ? Array.from({ length: 118 }, () => ({
+        ? Array.from({ length: 78 }, (_, idx) => ({
             x: Math.random() * (width + 140),
             y: Math.random() * height,
-            len: 16 + Math.random() * 26,
-            vy: 380 + Math.random() * 320,
-            alpha: 0.28 + Math.random() * 0.36,
-            width: 1.0 + Math.random() * 0.75,
+            len: 16 + Math.random() * 24,
+            vy: 380 + Math.random() * 280,
+            bucket: idx % 2 === 0 ? 0 : 1,
           }))
         : [];
 
     const ripples: RainRipple[] = [];
 
-    const starColors = ['#ffffff', '#e0f2fe', '#c7d2fe', '#fef9c3'];
+    const starColors = ['#ffffff', '#e0f2fe', '#c7d2fe'];
     const stars: Star[] =
       theme === 'space'
-        ? Array.from({ length: 145 }, () => ({
+        ? Array.from({ length: 96 }, (_, idx) => ({
             x: Math.random() * width,
             y: Math.random() * height,
-            r: 0.7 + Math.random() * 2.0,
-            speed: 3 + Math.random() * 14,
+            r: 0.8 + Math.random() * 1.7,
+            speed: 3 + Math.random() * 12,
             twinklePhase: Math.random() * Math.PI * 2,
-            twinkleSpeed: 1 + Math.random() * 2.6,
-            color: starColors[Math.floor(Math.random() * starColors.length)],
+            twinkleSpeed: 1 + Math.random() * 2.2,
+            colorIdx: (idx % 3) as 0 | 1 | 2,
           }))
         : [];
 
@@ -188,28 +215,25 @@ export const AnimatedThemeOverlay: React.FC<AnimatedThemeOverlayProps> = ({ them
       y: 0,
       vx: 0,
       vy: 0,
-      len: 120,
+      len: 115,
       alpha: 0,
       active: false,
     };
-    let nextCometAt = 2.0 + Math.random() * 3.0;
+    let nextCometAt = 2.5 + Math.random() * 3.5;
 
-    const petalTints = ['#fbcfe8', '#f9a8d4', '#f472b6', '#fce7f3', '#fda4af'];
     const petals: Petal[] =
       theme === 'sakura'
-        ? Array.from({ length: 48 }, () => ({
+        ? Array.from({ length: 32 }, (_, idx) => ({
             x: Math.random() * (width + 100),
             y: Math.random() * height,
-            size: 5.5 + Math.random() * 6,
-            vy: 22 + Math.random() * 32,
-            vx: -12 - Math.random() * 22,
+            size: 11 + Math.random() * 10,
+            vy: 22 + Math.random() * 30,
+            vx: -12 - Math.random() * 20,
             rot: Math.random() * Math.PI * 2,
-            vRot: (Math.random() - 0.5) * 2.0,
+            vRot: (Math.random() - 0.5) * 1.8,
             swayPhase: Math.random() * Math.PI * 2,
-            alpha: 0.58 + Math.random() * 0.36,
-            tint: petalTints[Math.floor(Math.random() * petalTints.length)],
-            flipPhase: Math.random() * Math.PI * 2,
-            flipSpeed: 1.2 + Math.random() * 1.6,
+            alpha: 0.6 + Math.random() * 0.34,
+            spriteIdx: idx % petalSprites.length,
           }))
         : [];
 
@@ -218,70 +242,51 @@ export const AnimatedThemeOverlay: React.FC<AnimatedThemeOverlayProps> = ({ them
       ctx.clearRect(0, 0, width, height);
 
       if (theme === 'newyear') {
-        // Warm golden & ruby festive bokeh glow
-        const g1 = ctx.createRadialGradient(
-          width * 0.14,
-          height * 0.12,
-          0,
-          width * 0.14,
-          height * 0.12,
-          width * 0.36
-        );
-        g1.addColorStop(0, 'rgba(250, 204, 21, 0.16)');
-        g1.addColorStop(1, 'transparent');
-        ctx.fillStyle = g1;
-        ctx.fillRect(0, 0, width, height);
-
-        const g2 = ctx.createRadialGradient(
-          width * 0.88,
-          height * 0.82,
-          0,
-          width * 0.88,
-          height * 0.82,
-          width * 0.38
-        );
-        g2.addColorStop(0, 'rgba(225, 29, 72, 0.18)');
-        g2.addColorStop(1, 'transparent');
-        ctx.fillStyle = g2;
-        ctx.fillRect(0, 0, width, height);
-
+        // Round snowflakes batched into a single path fill (ultra-fast)
+        ctx.fillStyle = 'rgba(248, 250, 252, 0.72)';
+        ctx.beginPath();
         for (const f of snowflakes) {
           f.y += f.vy * dt;
-          f.x += (f.vx + Math.sin(elapsedSec * 0.9 + f.phase) * 18) * dt;
-          f.rot += f.vRot * dt;
+          f.x += (f.vx + Math.sin(elapsedSec * 0.9 + f.phase) * 16) * dt;
           if (f.y > height + 14) {
             f.y = -14;
             f.x = Math.random() * width;
           }
           if (f.x < -14) f.x = width + 14;
           if (f.x > width + 14) f.x = -14;
-          if (f.crystal) {
+          if (!f.crystal) {
+            ctx.moveTo(f.x + f.r, f.y);
+            ctx.arc(f.x, f.y, f.r, 0, Math.PI * 2);
+          }
+        }
+        ctx.fill();
+
+        // Crystal snowflakes drawn from pre-rendered sprite
+        if (snowflakeSprite) {
+          for (const f of snowflakes) {
+            if (!f.crystal) continue;
+            f.rot += f.vRot * dt;
+            const d = f.r * 2;
             ctx.save();
             ctx.translate(f.x, f.y);
             ctx.rotate(f.rot);
-            ctx.strokeStyle = `rgba(240, 249, 255, ${f.alpha})`;
-            ctx.lineWidth = 1.05;
-            ctx.lineCap = 'round';
-            drawCrystalSnowflake(ctx, f.r);
+            ctx.globalAlpha = f.alpha;
+            ctx.drawImage(snowflakeSprite, -f.r, -f.r, d, d);
             ctx.restore();
-          } else {
-            ctx.beginPath();
-            ctx.arc(f.x, f.y, f.r, 0, Math.PI * 2);
-            ctx.fillStyle = `rgba(248, 250, 252, ${f.alpha})`;
-            ctx.fill();
           }
+          ctx.globalAlpha = 1;
         }
         return;
       }
 
       if (theme === 'aurora') {
+        // Half-res canvas + simple translucent vertical gradients (no heavy 'screen' composite pass)
         const bands = [
-          { yBase: 0.24, amp: 56, freq: 0.0022, speed: 0.4, color: 'rgba(16, 185, 129, 0.28)', thick: 185 },
-          { yBase: 0.38, amp: 46, freq: 0.0018, speed: -0.3, color: 'rgba(34, 211, 238, 0.24)', thick: 165 },
-          { yBase: 0.52, amp: 60, freq: 0.0026, speed: 0.24, color: 'rgba(139, 92, 246, 0.25)', thick: 205 },
+          { yBase: 0.24, amp: 28, freq: 0.0044, speed: 0.36, color: 'rgba(16, 185, 129, 0.24)', thick: 92 },
+          { yBase: 0.39, amp: 24, freq: 0.0036, speed: -0.26, color: 'rgba(34, 211, 238, 0.20)', thick: 82 },
+          { yBase: 0.54, amp: 30, freq: 0.0052, speed: 0.22, color: 'rgba(139, 92, 246, 0.20)', thick: 102 },
         ];
-        ctx.save();
-        ctx.globalCompositeOperation = 'screen';
+        const step = Math.max(28, width / 14);
         for (const b of bands) {
           const y0 = height * b.yBase;
           const grad = ctx.createLinearGradient(0, y0 - b.thick * 0.7, 0, y0 + b.thick * 0.7);
@@ -291,11 +296,8 @@ export const AnimatedThemeOverlay: React.FC<AnimatedThemeOverlayProps> = ({ them
           ctx.fillStyle = grad;
           ctx.beginPath();
           ctx.moveTo(0, y0 + b.thick);
-          const step = Math.max(40, width / 18);
           for (let x = 0; x <= width + step; x += step) {
-            const wave =
-              Math.sin(x * b.freq + elapsedSec * b.speed) * b.amp +
-              Math.cos(x * b.freq * 1.7 - elapsedSec * b.speed * 0.7) * (b.amp * 0.45);
+            const wave = Math.sin(x * b.freq + elapsedSec * b.speed) * b.amp;
             ctx.lineTo(x, y0 + wave - b.thick * 0.55);
           }
           ctx.lineTo(width, height);
@@ -303,44 +305,54 @@ export const AnimatedThemeOverlay: React.FC<AnimatedThemeOverlayProps> = ({ them
           ctx.closePath();
           ctx.fill();
         }
-        ctx.restore();
         return;
       }
 
       if (theme === 'rain') {
-        // Soft distant city glow along bottom
-        const glow = ctx.createLinearGradient(0, height * 0.6, 0, height);
-        glow.addColorStop(0, 'rgba(0,0,0,0)');
-        glow.addColorStop(1, 'rgba(56, 189, 248, 0.14)');
-        ctx.fillStyle = glow;
-        ctx.fillRect(0, height * 0.6, width, height * 0.4);
-
         ctx.lineCap = 'round';
+        // Update positions once
         for (const d of raindrops) {
           d.y += d.vy * dt;
           d.x -= d.vy * 0.18 * dt;
           if (d.y > height + 24) {
-            if (ripples.length < 18 && Math.random() < 0.25) {
+            if (ripples.length < 10 && Math.random() < 0.2) {
               ripples.push({
                 x: Math.max(12, Math.min(width - 12, d.x)),
                 y: height - 6 - Math.random() * 14,
                 r: 2,
-                maxR: 12 + Math.random() * 10,
-                alpha: 0.45,
+                maxR: 11 + Math.random() * 8,
+                alpha: 0.4,
               });
             }
             d.y = -30 - Math.random() * 60;
             d.x = Math.random() * (width + 180);
           }
-          ctx.lineWidth = d.width;
-          ctx.strokeStyle = `rgba(186, 230, 253, ${d.alpha})`;
-          ctx.beginPath();
-          ctx.moveTo(d.x, d.y);
-          ctx.lineTo(d.x + d.len * 0.18, d.y - d.len);
-          ctx.stroke();
         }
 
-        // Subtle raindrop splash ripples along bottom edge
+        // Batch ALL far raindrops in 1 stroke call
+        ctx.lineWidth = 1.0;
+        ctx.strokeStyle = 'rgba(186, 230, 253, 0.28)';
+        ctx.beginPath();
+        for (const d of raindrops) {
+          if (d.bucket !== 0) continue;
+          ctx.moveTo(d.x, d.y);
+          ctx.lineTo(d.x + d.len * 0.18, d.y - d.len);
+        }
+        ctx.stroke();
+
+        // Batch ALL near raindrops in 1 stroke call
+        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = 'rgba(186, 230, 253, 0.52)';
+        ctx.beginPath();
+        for (const d of raindrops) {
+          if (d.bucket !== 1) continue;
+          ctx.moveTo(d.x, d.y);
+          ctx.lineTo(d.x + d.len * 0.18, d.y - d.len);
+        }
+        ctx.stroke();
+
+        // Bottom splash ripples (max 10)
+        ctx.lineWidth = 1;
         for (let i = ripples.length - 1; i >= 0; i--) {
           const rp = ripples[i];
           rp.r += 28 * dt;
@@ -349,8 +361,7 @@ export const AnimatedThemeOverlay: React.FC<AnimatedThemeOverlayProps> = ({ them
             ripples.splice(i, 1);
             continue;
           }
-          ctx.strokeStyle = `rgba(186, 230, 253, ${rp.alpha})`;
-          ctx.lineWidth = 1;
+          ctx.strokeStyle = `rgba(186, 230, 253, ${rp.alpha.toFixed(2)})`;
           ctx.beginPath();
           ctx.ellipse(rp.x, rp.y, rp.r, rp.r * 0.28, 0, 0, Math.PI * 2);
           ctx.stroke();
@@ -359,32 +370,22 @@ export const AnimatedThemeOverlay: React.FC<AnimatedThemeOverlayProps> = ({ them
       }
 
       if (theme === 'space') {
-        const nebula = ctx.createRadialGradient(
-          width * 0.72,
-          height * 0.25,
-          0,
-          width * 0.72,
-          height * 0.25,
-          width * 0.48
-        );
-        nebula.addColorStop(0, 'rgba(99, 102, 241, 0.20)');
-        nebula.addColorStop(0.5, 'rgba(34, 211, 238, 0.08)');
-        nebula.addColorStop(1, 'transparent');
-        ctx.fillStyle = nebula;
-        ctx.fillRect(0, 0, width, height);
-
         for (const s of stars) {
           s.x -= s.speed * dt;
           if (s.x < -4) {
             s.x = width + 4;
             s.y = Math.random() * height;
           }
-          const twinkle = 0.48 + 0.52 * Math.sin(elapsedSec * s.twinkleSpeed + s.twinklePhase);
-          ctx.globalAlpha = twinkle;
-          ctx.fillStyle = s.color;
-          ctx.beginPath();
-          ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
-          ctx.fill();
+        }
+
+        // Group by color to reduce fillStyle switches to 3 per frame
+        for (let c = 0; c < 3; c++) {
+          ctx.fillStyle = starColors[c];
+          for (const s of stars) {
+            if (s.colorIdx !== c) continue;
+            ctx.globalAlpha = 0.5 + 0.5 * Math.sin(elapsedSec * s.twinkleSpeed + s.twinklePhase);
+            ctx.fillRect(s.x, s.y, s.r, s.r);
+          }
         }
         ctx.globalAlpha = 1;
 
@@ -392,25 +393,25 @@ export const AnimatedThemeOverlay: React.FC<AnimatedThemeOverlayProps> = ({ them
           comet.active = true;
           comet.x = width * (0.4 + Math.random() * 0.55);
           comet.y = -20;
-          comet.vx = -400 - Math.random() * 140;
-          comet.vy = 220 + Math.random() * 90;
-          comet.alpha = 0.95;
-          nextCometAt = elapsedSec + 3.5 + Math.random() * 4.5;
+          comet.vx = -380 - Math.random() * 140;
+          comet.vy = 210 + Math.random() * 90;
+          comet.alpha = 0.92;
+          nextCometAt = elapsedSec + 4 + Math.random() * 4.5;
         }
         if (comet.active) {
           comet.x += comet.vx * dt;
           comet.y += comet.vy * dt;
-          comet.alpha -= dt * 0.72;
+          comet.alpha -= dt * 0.75;
           if (comet.alpha <= 0 || comet.x < -150 || comet.y > height + 150) {
             comet.active = false;
           } else {
             const tailX = comet.x - (comet.vx / 420) * comet.len;
             const tailY = comet.y - (comet.vy / 420) * comet.len;
             const g = ctx.createLinearGradient(comet.x, comet.y, tailX, tailY);
-            g.addColorStop(0, `rgba(224, 242, 254, ${comet.alpha})`);
+            g.addColorStop(0, `rgba(224, 242, 254, ${comet.alpha.toFixed(2)})`);
             g.addColorStop(1, 'rgba(99, 102, 241, 0)');
             ctx.strokeStyle = g;
-            ctx.lineWidth = 2.2;
+            ctx.lineWidth = 2;
             ctx.beginPath();
             ctx.moveTo(comet.x, comet.y);
             ctx.lineTo(tailX, tailY);
@@ -420,73 +421,64 @@ export const AnimatedThemeOverlay: React.FC<AnimatedThemeOverlayProps> = ({ them
         return;
       }
 
-      if (theme === 'sakura') {
-        const twilight = ctx.createRadialGradient(
-          width * 0.22,
-          height * 0.14,
-          0,
-          width * 0.22,
-          height * 0.14,
-          width * 0.48
-        );
-        twilight.addColorStop(0, 'rgba(244, 114, 182, 0.20)');
-        twilight.addColorStop(1, 'transparent');
-        ctx.fillStyle = twilight;
-        ctx.fillRect(0, 0, width, height);
-
-        const dusk = ctx.createRadialGradient(
-          width * 0.85,
-          height * 0.82,
-          0,
-          width * 0.85,
-          height * 0.82,
-          width * 0.4
-        );
-        dusk.addColorStop(0, 'rgba(192, 132, 252, 0.14)');
-        dusk.addColorStop(1, 'transparent');
-        ctx.fillStyle = dusk;
-        ctx.fillRect(0, 0, width, height);
-
+      if (theme === 'sakura' && petalSprites.length > 0) {
         for (const p of petals) {
           p.y += p.vy * dt;
-          p.x += (p.vx + Math.sin(elapsedSec * 1.1 + p.swayPhase) * 20) * dt;
+          p.x += (p.vx + Math.sin(elapsedSec * 1.1 + p.swayPhase) * 18) * dt;
           p.rot += p.vRot * dt;
-          p.flipPhase += p.flipSpeed * dt;
           if (p.y > height + 22 || p.x < -22) {
             p.y = -18 - Math.random() * 40;
             p.x = Math.random() * (width + 140);
           }
-          const scaleX = 0.55 + 0.45 * Math.abs(Math.cos(p.flipPhase));
+          const half = p.size * 0.5;
           ctx.save();
           ctx.translate(p.x, p.y);
           ctx.rotate(p.rot);
-          ctx.scale(scaleX, 1);
           ctx.globalAlpha = p.alpha;
-          ctx.fillStyle = p.tint;
-          drawSakuraPetal(ctx, p.size);
+          ctx.drawImage(petalSprites[p.spriteIdx], -half, -half, p.size, p.size);
           ctx.restore();
         }
         ctx.globalAlpha = 1;
       }
     };
 
-    const tick = (now: number) => {
-      if (document.hidden) {
-        lastTs = now;
-        rafId = requestAnimationFrame(tick);
-        return;
-      }
-      const dt = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000));
-      lastTs = now;
-      drawFrame(dt);
+    const scheduleNext = () => {
+      if (stopped || document.hidden) return;
       rafId = requestAnimationFrame(tick);
     };
 
-    drawFrame(0.016);
-    rafId = requestAnimationFrame(tick);
+    const tick = (now: number) => {
+      rafId = 0;
+      if (stopped || document.hidden) return;
+      const elapsedMs = now - lastDrawTs;
+      if (elapsedMs >= frameIntervalMs) {
+        const dt = Math.min(0.08, Math.max(0.001, elapsedMs / 1000));
+        lastDrawTs = now;
+        drawFrame(dt);
+      }
+      scheduleNext();
+    };
+
+    const handleVisibility = () => {
+      if (document.hidden) {
+        if (rafId) {
+          cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+      } else if (!stopped && !rafId) {
+        lastDrawTs = performance.now();
+        scheduleNext();
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibility);
+    drawFrame(0.033);
+    scheduleNext();
 
     return () => {
+      stopped = true;
       if (rafId) cancelAnimationFrame(rafId);
+      document.removeEventListener('visibilitychange', handleVisibility);
       window.removeEventListener('resize', resize);
     };
   }, [isAnimated, theme]);

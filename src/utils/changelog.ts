@@ -1,4 +1,4 @@
-export const APP_VERSION = '1.5.3 Release';
+export const APP_VERSION = '1.5.4 Release';
 
 export type ChangelogTag = 'Release' | 'Beta' | 'Alpha';
 
@@ -11,6 +11,18 @@ export interface ChangelogEntry {
 }
 
 export const CHANGELOG: ChangelogEntry[] = [
+  {
+    version: '1.5.4 Release',
+    date: '22.12.2026',
+    title: 'Сильное снижение нагрузки на GPU в анимированных темах',
+    tag: 'Release',
+    changes: [
+      'Ограничена частота кадров анимации фона (30 FPS для частиц, 20 FPS в половинном разрешении для северного сияния) и DPR зафиксирован на 1.0 вместо 1.5.',
+      'Снежинки и лепестки сакуры переведены на предрендеренные спрайты, капли дождя и круглые снежинки объединены в батч-отрисовку, а фоновые свечения перенесены в статический CSS.',
+      'Анимация гирлянд переведена на лёгкий opacity вместо тяжёлого filter: drop-shadow/brightness, а с шапки и меню настроек убран постоянный backdrop-blur поверх живого canvas.',
+      'При сворачивании вкладки цикл requestAnimationFrame полностью останавливается.',
+    ],
+  },
   {
     version: '1.5.3 Release',
     date: '22.12.2026',

@@ -321,7 +321,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   );
 
   return (
-    <header className="pt-[var(--safe-top)] pl-[max(0.625rem,var(--safe-left))] pr-[max(0.625rem,var(--safe-right))] md:pl-[max(1rem,var(--safe-left))] md:pr-[max(1rem,var(--safe-right))] border-b border-neutral-800 bg-neutral-950/90 backdrop-blur-md flex flex-col shrink-0 z-30">
+    <header className="pt-[var(--safe-top)] pl-[max(0.625rem,var(--safe-left))] pr-[max(0.625rem,var(--safe-right))] md:pl-[max(1rem,var(--safe-left))] md:pr-[max(1rem,var(--safe-right))] border-b border-neutral-800 bg-neutral-950/95 flex flex-col shrink-0 z-30">
       <div className="h-12 md:h-14 flex items-center justify-between gap-2">
         {/* Left: Room Code pill when inside an active room (replaces collapsed red dot), otherwise brand badge */}
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 min-w-0">
@@ -603,7 +603,7 @@ export const Navbar: React.FC<NavbarProps> = ({
           </button>
 
           {showSettings && (
-            <div className="settings-menu-surface absolute right-0 top-full mt-2 w-80 max-w-[calc(100vw-1.5rem)] max-h-[82vh] overflow-y-auto p-3.5 bg-neutral-900/90 backdrop-blur-md border border-neutral-700/80 rounded-2xl shadow-2xl z-50 text-left space-y-3.5">
+            <div className="settings-menu-surface absolute right-0 top-full mt-2 w-80 max-w-[calc(100vw-1.5rem)] max-h-[82vh] overflow-y-auto p-3.5 bg-neutral-900/90 border border-neutral-700/80 rounded-2xl shadow-2xl z-50 text-left space-y-3.5">
               <div className="flex items-center justify-between pb-2 border-b border-neutral-800">
                 <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
                   <Settings className="w-3.5 h-3.5 text-rose-400" />

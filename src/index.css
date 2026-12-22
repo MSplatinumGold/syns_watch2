@@ -64,14 +64,20 @@ html, body, #root {
   --color-amber-600: #ca8a04;
 }
 
+:root[data-theme="newyear"] body {
+  background-image:
+    radial-gradient(ellipse 40% 36% at 14% 12%, rgba(250, 204, 21, 0.16), transparent),
+    radial-gradient(ellipse 42% 38% at 88% 82%, rgba(225, 29, 72, 0.18), transparent);
+}
+
 :root[data-theme="newyear"] header {
   position: relative;
   border-bottom-color: rgba(250, 204, 21, 0.3) !important;
 }
 
 @keyframes garlandTwinkle {
-  0%, 100% { opacity: 0.95; filter: brightness(1.1); }
-  50% { opacity: 0.48; filter: brightness(0.85); }
+  0%, 100% { opacity: 0.95; }
+  50% { opacity: 0.42; }
 }
 
 :root[data-theme="newyear"] header::after {
@@ -158,6 +164,10 @@ html, body, #root {
   --color-amber-600: #475569;
 }
 
+:root[data-theme="rain"] body {
+  background-image: linear-gradient(180deg, transparent 58%, rgba(56, 189, 248, 0.14) 100%);
+}
+
 /* A4. Космос (Space) */
 :root[data-theme="space"] {
   --app-bg: #04050f;
@@ -191,6 +201,10 @@ html, body, #root {
   --color-amber-600: #0891b2;
 }
 
+:root[data-theme="space"] body {
+  background-image: radial-gradient(ellipse 50% 45% at 72% 25%, rgba(99, 102, 241, 0.2), rgba(34, 211, 238, 0.08) 50%, transparent);
+}
+
 /* A5. Сакура (Sakura Twilight) */
 :root[data-theme="sakura"] {
   --app-bg: #12091c;
@@ -222,6 +236,12 @@ html, body, #root {
   --color-amber-400: #c084fc;
   --color-amber-500: #a855f7;
   --color-amber-600: #9333ea;
+}
+
+:root[data-theme="sakura"] body {
+  background-image:
+    radial-gradient(ellipse 48% 42% at 22% 14%, rgba(244, 114, 182, 0.2), transparent),
+    radial-gradient(ellipse 42% 38% at 85% 82%, rgba(192, 132, 252, 0.14), transparent);
 }
 
 /* ============================================================================
@@ -692,32 +712,30 @@ html, body, #root {
   background: var(--scrollbar-thumb-hover);
 }
 
-/* Settings dropdown surface: crisp 86-90% opacity across all themes (especially animated) */
+/* Settings dropdown surface: crisp 88-92% opacity across all themes (no continuous GPU blur over live canvas) */
 .settings-menu-surface {
-  background-color: rgba(23, 23, 23, 0.90) !important;
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
+  background-color: rgba(23, 23, 23, 0.92) !important;
 }
 :root[data-theme="newyear"] .settings-menu-surface {
-  background-color: rgba(14, 25, 48, 0.88) !important;
+  background-color: rgba(14, 25, 48, 0.90) !important;
 }
 :root[data-theme="aurora"] .settings-menu-surface {
-  background-color: rgba(9, 22, 36, 0.88) !important;
+  background-color: rgba(9, 22, 36, 0.90) !important;
 }
 :root[data-theme="rain"] .settings-menu-surface {
-  background-color: rgba(13, 23, 36, 0.88) !important;
+  background-color: rgba(13, 23, 36, 0.90) !important;
 }
 :root[data-theme="space"] .settings-menu-surface {
-  background-color: rgba(11, 13, 30, 0.88) !important;
+  background-color: rgba(11, 13, 30, 0.90) !important;
 }
 :root[data-theme="sakura"] .settings-menu-surface {
-  background-color: rgba(26, 13, 39, 0.88) !important;
+  background-color: rgba(26, 13, 39, 0.90) !important;
 }
 :root[data-theme="vk2014"] .settings-menu-surface {
-  background-color: rgba(255, 255, 255, 0.92) !important;
+  background-color: rgba(255, 255, 255, 0.94) !important;
 }
 :root[data-theme]:not([data-theme="newyear"]):not([data-theme="aurora"]):not([data-theme="rain"]):not([data-theme="space"]):not([data-theme="sakura"]):not([data-theme="vk2014"]) .settings-menu-surface {
-  background-color: color-mix(in srgb, var(--color-neutral-900) 90%, transparent) !important;
+  background-color: color-mix(in srgb, var(--color-neutral-900) 92%, transparent) !important;
 }
 
 /* ============================================================================
@@ -768,7 +786,7 @@ html, body, #root {
     radial-gradient(ellipse at 56% 42%, #ffffff 0%, #bae6fd 72%, transparent 76%),
     radial-gradient(ellipse at 82% 58%, #ffffff 0%, #e0f2fe 70%, transparent 75%),
     linear-gradient(180deg, #ffffff 0%, #e0f2fe 65%, rgba(186, 230, 253, 0.28) 100%);
-  filter: drop-shadow(0 2px 3px rgba(186, 230, 253, 0.35));
+  box-shadow: 0 1px 2px rgba(186, 230, 253, 0.28);
 }
 
 :root[data-theme="newyear"]:not([data-ny-bubble="festive"]) .chat-msg-bubble::after {
@@ -793,14 +811,8 @@ html, body, #root {
 
 /* 1B. Новогодняя ночь — Тип 2: «Гирлянда» */
 @keyframes nyBubbleTwinkle {
-  0%, 100% {
-    opacity: 1;
-    filter: brightness(1.18) drop-shadow(0 0 4px rgba(250, 204, 21, 0.55));
-  }
-  50% {
-    opacity: 0.55;
-    filter: brightness(0.92);
-  }
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
 }
 
 :root[data-theme="newyear"][data-ny-bubble="festive"] .chat-msg-bubble {
@@ -928,7 +940,6 @@ html, body, #root {
   font-size: 10px;
   line-height: 1;
   pointer-events: none;
-  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.35));
 }
 
 :root[data-theme="sakura"] .chat-msg-self::before {
