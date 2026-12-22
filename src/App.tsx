@@ -45,7 +45,16 @@ import {
   type LocalLibraryFile,
 } from './utils/mediaCache.ts';
 import { formatBytes } from './utils/format.ts';
-import { applyUiTheme, getSavedUiTheme, type UiThemeId } from './utils/themes.ts';
+import { AnimatedThemeOverlay } from './components/AnimatedThemeOverlay.tsx';
+import {
+  ANIMATED_THEME_IDS,
+  applyUiTheme,
+  getSavedUiTheme,
+  getSavedNewYearBubbleStyle,
+  applyNewYearBubbleStyle,
+  type UiThemeId,
+  type NewYearBubbleStyle,
+} from './utils/themes.ts';
 import type { MechanicsTabId } from './utils/mechanics.ts';
 import { initChatSoundUnlock, playChatNotificationSound } from './utils/chatSound.ts';
 import { refreshStickerPacksFromServer } from './utils/stickers.ts';
@@ -156,6 +165,19 @@ export default function App() {
   const [localLibrary, setLocalLibrary] = useState<LocalLibraryFile[]>([]);
   const [localLibraryLabel, setLocalLibraryLabel] = useState<string | null>(null);
   const [uiTheme, setUiTheme] = useState<UiThemeId>(() => getSavedUiTheme());
+  const [newYearBubbleStyle, setNewYearBubbleStyle] = useState<NewYearBubbleStyle>(() =>
+    getSavedNewYearBubbleStyle()
+  );
+  const [uploadConcurrency, setUploadConcurrency] = useState<1 | 2 | 4>(() => {
+    try {
+      const saved = localStorage.getItem('watchparty_upload_streams_v2');
+      if (saved === '1') return 1;
+      if (saved === '2') return 2;
+      return 4;
+    } catch {
+      return 4;
+    }
+  });
   const [ambilightEnabled, setAmbilightEnabled] = useState<boolean>(() => {
     try {
       const saved = localStorage.getItem('watchparty_ambilight');
@@ -327,6 +349,18 @@ export default function App() {
   useEffect(() => {
     applyUiTheme(uiTheme);
   }, [uiTheme]);
+
+  // Persist & apply New Year chat bubble variant
+  useEffect(() => {
+    applyNewYearBubbleStyle(newYearBubbleStyle);
+  }, [newYearBubbleStyle]);
+
+  // Persist video upload stream count setting
+  useEffect(() => {
+    try {
+      localStorage.setItem('watchparty_upload_streams_v2', String(uploadConcurrency));
+    } catch {}
+  }, [uploadConcurrency]);
 
   // Persist Ambilight preference
   useEffect(() => {
@@ -2503,6 +2537,7 @@ export default function App() {
           onDeleteTrack={handleDeleteTrack}
           onBroadcastUploadProgress={handleEmitUploadProgress}
           onClearUploadProgress={handleClearUploadProgress}
+          uploadConcurrency={uploadConcurrency}
         />
       </div>
 
@@ -2571,11 +2606,16 @@ export default function App() {
     </div>
   );
 
+  const isAnimatedTheme = ANIMATED_THEME_IDS.has(uiTheme);
+
   return (
     <div
-      className="h-[100dvh] w-screen bg-neutral-950 text-neutral-100 flex flex-col font-sans antialiased overflow-hidden select-none"
+      className={`relative isolate h-[100dvh] w-screen ${
+        isAnimatedTheme ? 'bg-transparent' : 'bg-neutral-950'
+      } text-neutral-100 flex flex-col font-sans antialiased overflow-hidden select-none`}
       style={customViewportHeight ? { height: `${customViewportHeight}px` } : undefined}
     >
+      <AnimatedThemeOverlay theme={uiTheme} />
       {NoticeBanner}
 
       {/* 1. Persistent Header (Navbar) with Top 3 Room Tabs */}
@@ -2596,6 +2636,10 @@ export default function App() {
         isConnected={isConnected}
         uiTheme={uiTheme}
         onChangeUiTheme={setUiTheme}
+        newYearBubbleStyle={newYearBubbleStyle}
+        onChangeNewYearBubbleStyle={setNewYearBubbleStyle}
+        uploadConcurrency={uploadConcurrency}
+        onChangeUploadConcurrency={setUploadConcurrency}
         ambilightEnabled={ambilightEnabled}
         onToggleAmbilight={setAmbilightEnabled}
         showQuickEmojis={showQuickEmojis}

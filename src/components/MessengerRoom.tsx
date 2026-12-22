@@ -999,8 +999,8 @@ export const MessengerRoom: React.FC<MessengerRoomProps> = ({
                       msg.stickerUrl
                         ? 'bg-transparent px-1 py-1 shadow-none'
                         : isMe
-                        ? 'bg-rose-600/90 text-white rounded-tr-sm'
-                        : 'bg-neutral-800/95 text-neutral-100 border border-neutral-700/60 rounded-tl-sm'
+                        ? 'chat-msg-bubble chat-msg-self bg-rose-600/90 text-white rounded-tr-sm'
+                        : 'chat-msg-bubble chat-msg-other bg-neutral-800/95 text-neutral-100 border border-neutral-700/60 rounded-tl-sm'
                     }`}
                   >
                     {msg.replyTo && (

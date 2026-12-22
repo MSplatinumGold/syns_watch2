@@ -1214,7 +1214,9 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                       }
                     }}
                     title={isMe ? 'Нажмите для действий с сообщением' : 'Нажмите, чтобы ответить'}
-                    className={`px-3 py-2 text-xs md:text-sm min-w-0 break-words [overflow-wrap:anywhere] shadow-sm space-y-1.5 cursor-pointer active:scale-[0.99] transition select-text ${bubbleCornerClass} ${
+                    className={`relative chat-msg-bubble ${
+                      isMe ? 'chat-msg-self' : 'chat-msg-other'
+                    } px-3 py-2 text-xs md:text-sm min-w-0 break-words [overflow-wrap:anywhere] shadow-sm space-y-1.5 cursor-pointer active:scale-[0.99] transition select-text ${bubbleCornerClass} ${
                       isMe
                         ? 'bg-rose-600 hover:bg-rose-500/95 text-white'
                         : 'bg-neutral-800 hover:bg-neutral-700/80 text-neutral-200 border border-neutral-700/60'

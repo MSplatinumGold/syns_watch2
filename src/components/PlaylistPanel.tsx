@@ -94,6 +94,7 @@ interface PlaylistPanelProps {
     status: 'uploading' | 'retrying' | 'error' | 'completed';
   }) => void;
   onClearUploadProgress?: (fileId: string) => void;
+  uploadConcurrency?: 1 | 2 | 4;
 }
 
 export const PlaylistPanel: React.FC<PlaylistPanelProps> = ({
@@ -127,6 +128,7 @@ export const PlaylistPanel: React.FC<PlaylistPanelProps> = ({
   onDeleteTrack,
   onBroadcastUploadProgress,
   onClearUploadProgress,
+  uploadConcurrency: propsUploadConcurrency,
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const localAddInputRef = useRef<HTMLInputElement>(null);
@@ -142,7 +144,7 @@ export const PlaylistPanel: React.FC<PlaylistPanelProps> = ({
   const [upload, setUpload] = useState<ResumableUploadState | null>(null);
   const [queuedCount, setQueuedCount] = useState(0);
   const [codecWarning, setCodecWarning] = useState<string | null>(null);
-  const [uploadConcurrency, setUploadConcurrency] = useState<1 | 2 | 4>(() => {
+  const [uploadConcurrency] = useState<1 | 2 | 4>(() => {
     try {
       const saved = localStorage.getItem('watchparty_upload_streams_v2');
       if (saved === '1') return 1;
@@ -152,14 +154,9 @@ export const PlaylistPanel: React.FC<PlaylistPanelProps> = ({
       return 4;
     }
   });
-  const uploadConcurrencyRef = useRef<1 | 2 | 4>(uploadConcurrency);
-  uploadConcurrencyRef.current = uploadConcurrency;
-
-  useEffect(() => {
-    try {
-      localStorage.setItem('watchparty_upload_streams_v2', String(uploadConcurrency));
-    } catch {}
-  }, [uploadConcurrency]);
+  const effectiveUploadConcurrency = propsUploadConcurrency ?? uploadConcurrency;
+  const uploadConcurrencyRef = useRef<1 | 2 | 4>(effectiveUploadConcurrency);
+  uploadConcurrencyRef.current = effectiveUploadConcurrency;
 
   useEffect(() => {
     return () => {
@@ -605,20 +602,6 @@ export const PlaylistPanel: React.FC<PlaylistPanelProps> = ({
         </div>
 
         <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() =>
-              setUploadConcurrency((prev) => (prev === 4 ? 2 : prev === 2 ? 1 : 4))
-            }
-            className="px-2 py-1 rounded-lg bg-neutral-900 hover:bg-neutral-800 border border-neutral-800 text-[11px] font-mono tabular-nums text-neutral-300 hover:text-white transition cursor-pointer"
-            title="Число параллельных потоков при загрузке видео (4 потока быстрее при пинге 200-300+ мс; 1-2 потока стабильнее через жёсткий прокси)"
-          >
-            {uploadConcurrency === 1
-              ? '1 поток'
-              : uploadConcurrency === 2
-              ? '2 потока'
-              : '4 потока'}
-          </button>
           {onToggleP2P && (
             <label
               className={`px-2 py-1 rounded-lg border text-[11px] font-semibold flex items-center gap-1 transition cursor-pointer select-none ${

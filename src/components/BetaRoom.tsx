@@ -415,12 +415,12 @@ export const BetaRoom: React.FC<BetaRoomProps> = ({
                       </div>
 
                       <div
-                        className={`max-w-[88%] rounded-2xl px-3 py-1.5 text-xs sm:text-sm ${
+                        className={`relative max-w-[88%] rounded-2xl px-3 py-1.5 text-xs sm:text-sm ${
                           msg.stickerUrl
                             ? 'bg-transparent px-1 py-0.5'
                             : isMe
-                            ? 'bg-rose-600/90 text-white rounded-tr-sm'
-                            : 'bg-neutral-800 text-neutral-100 border border-neutral-700/60 rounded-tl-sm'
+                            ? 'chat-msg-bubble chat-msg-self bg-rose-600/90 text-white rounded-tr-sm'
+                            : 'chat-msg-bubble chat-msg-other bg-neutral-800 text-neutral-100 border border-neutral-700/60 rounded-tl-sm'
                         }`}
                       >
                         {msg.replyTo && (

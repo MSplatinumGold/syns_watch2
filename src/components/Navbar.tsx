@@ -29,10 +29,16 @@ import {
   Wifi,
   QrCode,
   Smile,
+  Layers,
 } from 'lucide-react';
 import { copyToClipboard } from '../utils/format.ts';
 import { APP_VERSION, CHANGELOG } from '../utils/changelog.ts';
-import { UI_THEMES, type UiThemeId } from '../utils/themes.ts';
+import {
+  UI_THEMES,
+  NEWYEAR_BUBBLE_STYLES,
+  type UiThemeId,
+  type NewYearBubbleStyle,
+} from '../utils/themes.ts';
 import type { MechanicsTabId } from '../utils/mechanics.ts';
 import type { AppRoomTab, VoiceMode } from '../types/watchparty.ts';
 import {
@@ -79,6 +85,10 @@ interface NavbarProps {
   onCloseRoom: () => void;
   uiTheme?: UiThemeId;
   onChangeUiTheme?: (theme: UiThemeId) => void;
+  newYearBubbleStyle?: NewYearBubbleStyle;
+  onChangeNewYearBubbleStyle?: (style: NewYearBubbleStyle) => void;
+  uploadConcurrency?: 1 | 2 | 4;
+  onChangeUploadConcurrency?: (streams: 1 | 2 | 4) => void;
   ambilightEnabled?: boolean;
   onToggleAmbilight?: (enabled: boolean) => void;
   videoDrawEnabled?: boolean;
@@ -139,6 +149,10 @@ export const Navbar: React.FC<NavbarProps> = ({
   onCloseRoom,
   uiTheme = 'default',
   onChangeUiTheme,
+  newYearBubbleStyle = 'snowcap',
+  onChangeNewYearBubbleStyle,
+  uploadConcurrency = 4,
+  onChangeUploadConcurrency,
   ambilightEnabled = true,
   onToggleAmbilight,
   videoDrawEnabled = false,
@@ -169,6 +183,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   const [showServerSection, setShowServerSection] = useState(false);
   const [showThemeSection, setShowThemeSection] = useState(false);
   const [showBrushColorSection, setShowBrushColorSection] = useState(false);
+  const [showStreamsSection, setShowStreamsSection] = useState(false);
   const [nickInput, setNickInput] = useState(nickname);
   const [nickSaved, setNickSaved] = useState(false);
   const settingsRef = useRef<HTMLDivElement>(null);
@@ -588,7 +603,7 @@ export const Navbar: React.FC<NavbarProps> = ({
           </button>
 
           {showSettings && (
-            <div className="absolute right-0 top-full mt-2 w-80 max-w-[calc(100vw-1.5rem)] max-h-[82vh] overflow-y-auto p-3.5 bg-neutral-900 border border-neutral-700/80 rounded-2xl shadow-2xl z-50 text-left space-y-3.5">
+            <div className="settings-menu-surface absolute right-0 top-full mt-2 w-80 max-w-[calc(100vw-1.5rem)] max-h-[82vh] overflow-y-auto p-3.5 bg-neutral-900/90 backdrop-blur-md border border-neutral-700/80 rounded-2xl shadow-2xl z-50 text-left space-y-3.5">
               <div className="flex items-center justify-between pb-2 border-b border-neutral-800">
                 <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
                   <Settings className="w-3.5 h-3.5 text-rose-400" />
@@ -689,7 +704,9 @@ export const Navbar: React.FC<NavbarProps> = ({
                             background: `linear-gradient(135deg, ${activeThemeMeta.swatches[1]} 0%, ${activeThemeMeta.swatches[2]} 100%)`,
                           }}
                         />
-                        <span className="text-[10px] text-neutral-400">{activeThemeMeta.name}</span>
+                        <span className="text-[10px] text-neutral-400">
+                          {activeThemeMeta.name} ({UI_THEMES.length})
+                        </span>
                         <ChevronDown
                           className={`w-3.5 h-3.5 text-neutral-400 transition-transform ${
                             showThemeSection ? 'rotate-180' : ''
@@ -699,39 +716,140 @@ export const Navbar: React.FC<NavbarProps> = ({
                     </button>
 
                     {showThemeSection && (
-                      <div className="grid grid-cols-2 gap-1.5 p-2 rounded-xl bg-neutral-950/80 border border-neutral-800">
-                        {UI_THEMES.map((theme) => {
-                          const isActive = uiTheme === theme.id;
-                          return (
-                            <button
-                              key={theme.id}
-                              type="button"
-                              onClick={() => onChangeUiTheme(theme.id)}
-                              title={theme.description}
-                              className={`px-2.5 py-2 rounded-xl border text-left transition cursor-pointer flex items-center gap-2 ${
-                                isActive
-                                  ? 'bg-neutral-800 border-rose-500/70 text-white shadow-sm'
-                                  : 'bg-neutral-950/70 border-neutral-800 text-neutral-300 hover:bg-neutral-800/70 hover:border-neutral-700'
-                              }`}
-                            >
-                              <span
-                                className="w-4 h-4 rounded-full shrink-0 border border-white/15 flex items-center justify-center overflow-hidden"
-                                style={{
-                                  background: `linear-gradient(135deg, ${theme.swatches[1]} 0%, ${theme.swatches[2]} 100%)`,
-                                }}
-                              />
-                              <span className="text-[11px] font-medium truncate flex-1">
-                                {theme.name}
-                              </span>
-                              {isActive && <Check className="w-3 h-3 text-rose-400 shrink-0" />}
-                            </button>
-                          );
-                        })}
+                      <div className="space-y-2">
+                        <div className="max-h-64 overflow-y-auto grid grid-cols-2 gap-1.5 p-2 rounded-xl bg-neutral-950/80 border border-neutral-800">
+                          {UI_THEMES.map((theme) => {
+                            const isActive = uiTheme === theme.id;
+                            return (
+                              <button
+                                key={theme.id}
+                                type="button"
+                                onClick={() => onChangeUiTheme(theme.id)}
+                                title={theme.description}
+                                className={`px-2 py-2 rounded-xl border text-left transition cursor-pointer flex items-center gap-1.5 min-w-0 ${
+                                  isActive
+                                    ? 'bg-neutral-800 border-rose-500/70 text-white shadow-sm'
+                                    : 'bg-neutral-950/70 border-neutral-800 text-neutral-300 hover:bg-neutral-800/70 hover:border-neutral-700'
+                                }`}
+                              >
+                                <span
+                                  className="w-4 h-4 rounded-full shrink-0 border border-white/25 overflow-hidden"
+                                  style={{
+                                    background: `linear-gradient(135deg, ${theme.swatches[0]} 0%, ${theme.swatches[1]} 55%, ${theme.swatches[2]} 100%)`,
+                                  }}
+                                />
+                                <span className="text-[11px] font-medium truncate flex-1">
+                                  {theme.name}
+                                </span>
+                                {theme.isAnimated && !isActive && (
+                                  <Sparkles className="w-3 h-3 text-amber-400 shrink-0" />
+                                )}
+                                {isActive && <Check className="w-3 h-3 text-rose-400 shrink-0" />}
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        {uiTheme === 'newyear' && onChangeNewYearBubbleStyle && (
+                          <div className="p-2 rounded-xl bg-neutral-950/80 border border-amber-500/30 space-y-1.5">
+                            <div className="text-[10px] font-semibold text-amber-300/90 uppercase tracking-wide px-0.5">
+                              Новогодний стиль сообщений
+                            </div>
+                            <div className="grid grid-cols-2 gap-1.5">
+                              {NEWYEAR_BUBBLE_STYLES.map((st) => {
+                                const selected = newYearBubbleStyle === st.id;
+                                return (
+                                  <button
+                                    key={st.id}
+                                    type="button"
+                                    onClick={() => onChangeNewYearBubbleStyle(st.id)}
+                                    title={st.description}
+                                    className={`px-2 py-1.5 rounded-lg border text-[11px] font-medium transition cursor-pointer flex items-center justify-center gap-1.5 ${
+                                      selected
+                                        ? 'bg-rose-600/25 border-amber-400/70 text-white'
+                                        : 'bg-neutral-900/70 border-neutral-800 text-neutral-300 hover:border-neutral-700'
+                                    }`}
+                                  >
+                                    <span
+                                      className="w-2.5 h-2.5 rounded-full shrink-0 border border-white/30"
+                                      style={{
+                                        background:
+                                          st.id === 'snowcap'
+                                            ? 'linear-gradient(180deg, #ffffff 0%, #bae6fd 100%)'
+                                            : 'linear-gradient(90deg, #facc15 0%, #fb7185 50%, #34d399 100%)',
+                                      }}
+                                    />
+                                    <span className="truncate">{st.name}</span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>
                 );
               })()}
+
+              {/* Video Upload Streams Selector behind compact collapsible button */}
+              {onChangeUploadConcurrency && (
+                <div className="pt-2.5 border-t border-neutral-800 space-y-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowStreamsSection((prev) => !prev)}
+                    className="w-full px-3 py-2 rounded-xl bg-neutral-950/90 hover:bg-neutral-800 border border-neutral-800 transition cursor-pointer flex items-center justify-between gap-2 text-left"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Layers className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                      <span className="text-xs font-semibold text-white truncate">
+                        Потоки загрузки видео
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <span className="text-[10px] font-mono tabular-nums text-neutral-400">
+                        {uploadConcurrency === 1
+                          ? '1 поток'
+                          : uploadConcurrency === 2
+                          ? '2 потока'
+                          : '4 потока'}
+                      </span>
+                      <ChevronDown
+                        className={`w-3.5 h-3.5 text-neutral-400 transition-transform ${
+                          showStreamsSection ? 'rotate-180' : ''
+                        }`}
+                      />
+                    </div>
+                  </button>
+
+                  {showStreamsSection && (
+                    <div className="p-2 rounded-xl bg-neutral-950/80 border border-neutral-800 space-y-2">
+                      <div className="text-[10px] text-neutral-500 leading-tight px-0.5">
+                        4 — быстрее на высоком пинге; 1–2 — стабильнее через прокси
+                      </div>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {([1, 2, 4] as const).map((n) => {
+                          const active = uploadConcurrency === n;
+                          return (
+                            <button
+                              key={n}
+                              type="button"
+                              onClick={() => onChangeUploadConcurrency(n)}
+                              className={`py-1.5 rounded-lg border text-[11px] font-mono tabular-nums transition cursor-pointer ${
+                                active
+                                  ? 'bg-sky-600/25 border-sky-400/70 text-white font-semibold'
+                                  : 'bg-neutral-900/70 border-neutral-800 text-neutral-400 hover:text-neutral-200 hover:border-neutral-700'
+                              }`}
+                            >
+                              {n === 1 ? '1 поток' : n === 2 ? '2 потока' : '4 потока'}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
 
               {/* Ambilight Toggle */}
               {onToggleAmbilight && (

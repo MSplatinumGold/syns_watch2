@@ -2,6 +2,7 @@
 
 :root {
   --app-bg: #0a0a0a;
+  --app-fg: #f5f5f5;
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-right: env(safe-area-inset-right, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
@@ -17,125 +18,599 @@
   --safe-top: max(env(safe-area-inset-top, 0px), 36px);
 }
 
-/* 1. Nordic Midnight: Cold Slate & Glacial Cyan */
-:root[data-theme="nordic"] {
-  --app-bg: #070b14;
-  --scrollbar-track: rgba(7, 11, 20, 0.75);
-  --scrollbar-thumb: rgba(56, 189, 248, 0.28);
-  --scrollbar-thumb-hover: rgba(56, 189, 248, 0.55);
+html, body, #root {
+  min-height: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--app-bg);
+  color: var(--app-fg);
+}
 
-  --color-neutral-50: #f0f6ff;
-  --color-neutral-100: #e2ecf9;
-  --color-neutral-200: #cbd8ec;
-  --color-neutral-300: #a5b8d4;
-  --color-neutral-400: #7a91b4;
-  --color-neutral-500: #566d91;
-  --color-neutral-600: #3d5070;
-  --color-neutral-700: #253452;
-  --color-neutral-800: #162138;
-  --color-neutral-900: #0d1424;
-  --color-neutral-950: #070b14;
+/* ============================================================================
+   ANIMATED THEMES (semi-translucent panels let canvas particles glow behind UI)
+   ============================================================================ */
 
-  --color-rose-100: #e0f2fe;
+/* A1. Новогодняя ночь (New Year Night) — Snowfall + twinkling garland on header */
+:root[data-theme="newyear"] {
+  --app-bg: #081020;
+  --app-fg: #f8fafc;
+  --scrollbar-track: rgba(8, 16, 32, 0.65);
+  --scrollbar-thumb: rgba(250, 204, 21, 0.35);
+  --scrollbar-thumb-hover: rgba(225, 29, 72, 0.7);
+
+  --color-neutral-50: #ffffff;
+  --color-neutral-100: #f1f5f9;
+  --color-neutral-200: #e2e8f0;
+  --color-neutral-300: #cbd5e1;
+  --color-neutral-400: #94a3b8;
+  --color-neutral-500: #64748b;
+  --color-neutral-600: #475569;
+  --color-neutral-700: #2b3b5c;
+  --color-neutral-800: rgba(38, 54, 86, 0.72);
+  --color-neutral-900: rgba(14, 25, 48, 0.64);
+  --color-neutral-950: rgba(8, 16, 32, 0.56);
+
+  --color-rose-200: #fecdd3;
+  --color-rose-300: #fda4af;
+  --color-rose-400: #fb7185;
+  --color-rose-500: #e11d48;
+  --color-rose-600: #be123c;
+  --color-rose-700: #9f1239;
+
+  --color-amber-200: #fef08a;
+  --color-amber-300: #fde047;
+  --color-amber-400: #facc15;
+  --color-amber-500: #eab308;
+  --color-amber-600: #ca8a04;
+}
+
+:root[data-theme="newyear"] header {
+  position: relative;
+  border-bottom-color: rgba(250, 204, 21, 0.3) !important;
+}
+
+@keyframes garlandTwinkle {
+  0%, 100% { opacity: 0.95; filter: brightness(1.1); }
+  50% { opacity: 0.48; filter: brightness(0.85); }
+}
+
+:root[data-theme="newyear"] header::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -4px;
+  height: 7px;
+  pointer-events: none;
+  background-image:
+    radial-gradient(circle at 12px 3px, #facc15 2.2px, transparent 3.4px),
+    radial-gradient(circle at 38px 4px, #fb7185 2.2px, transparent 3.4px),
+    radial-gradient(circle at 64px 3px, #34d399 2.2px, transparent 3.4px),
+    radial-gradient(circle at 90px 4px, #38bdf8 2.2px, transparent 3.4px);
+  background-size: 104px 7px;
+  background-repeat: repeat-x;
+  animation: garlandTwinkle 2.2s ease-in-out infinite;
+}
+
+/* A2. Северное сияние (Aurora) */
+:root[data-theme="aurora"] {
+  --app-bg: #050b16;
+  --app-fg: #ecfeff;
+  --scrollbar-track: rgba(5, 11, 22, 0.65);
+  --scrollbar-thumb: rgba(16, 185, 129, 0.35);
+  --scrollbar-thumb-hover: rgba(139, 92, 246, 0.65);
+
+  --color-neutral-50: #f0fdfa;
+  --color-neutral-100: #e0f2fe;
+  --color-neutral-200: #cbd5e1;
+  --color-neutral-300: #a5b4fc;
+  --color-neutral-400: #7da1bd;
+  --color-neutral-500: #577894;
+  --color-neutral-600: #39526b;
+  --color-neutral-700: #213e54;
+  --color-neutral-800: rgba(24, 52, 69, 0.68);
+  --color-neutral-900: rgba(9, 22, 36, 0.64);
+  --color-neutral-950: rgba(5, 11, 22, 0.56);
+
+  --color-rose-200: #a7f3d0;
+  --color-rose-300: #6ee7b7;
+  --color-rose-400: #34d399;
+  --color-rose-500: #10b981;
+  --color-rose-600: #059669;
+  --color-rose-700: #047857;
+
+  --color-amber-300: #c4b5fd;
+  --color-amber-400: #a78bfa;
+  --color-amber-500: #8b5cf6;
+  --color-amber-600: #7c3aed;
+}
+
+/* A3. Дождь (Ночная тема) */
+:root[data-theme="rain"] {
+  --app-bg: #080f1a;
+  --app-fg: #e2e8f0;
+  --scrollbar-track: rgba(8, 15, 26, 0.7);
+  --scrollbar-thumb: rgba(56, 189, 248, 0.3);
+  --scrollbar-thumb-hover: rgba(56, 189, 248, 0.65);
+
+  --color-neutral-50: #f8fafc;
+  --color-neutral-100: #e2e8f0;
+  --color-neutral-200: #cbd5e1;
+  --color-neutral-300: #94a3b8;
+  --color-neutral-400: #758aa3;
+  --color-neutral-500: #556a82;
+  --color-neutral-600: #3a4c61;
+  --color-neutral-700: #27374b;
+  --color-neutral-800: rgba(29, 44, 62, 0.72);
+  --color-neutral-900: rgba(13, 23, 36, 0.64);
+  --color-neutral-950: rgba(8, 15, 26, 0.56);
+
   --color-rose-200: #bae6fd;
   --color-rose-300: #7dd3fc;
   --color-rose-400: #38bdf8;
   --color-rose-500: #0ea5e9;
   --color-rose-600: #0284c7;
   --color-rose-700: #0369a1;
-  --color-rose-800: #075985;
-  --color-rose-900: #0c4a6e;
-  --color-rose-950: #082f49;
 
-  --color-amber-100: #ccfbf1;
-  --color-amber-200: #99f6e4;
-  --color-amber-300: #5eead4;
-  --color-amber-400: #2dd4bf;
-  --color-amber-500: #14b8a6;
-  --color-amber-600: #0d9488;
+  --color-amber-300: #cbd5e1;
+  --color-amber-400: #94a3b8;
+  --color-amber-500: #64748b;
+  --color-amber-600: #475569;
 }
 
-/* 2. Velvet Espresso: Warm Vinyl, Terracotta & Gold */
-:root[data-theme="velvet"] {
-  --app-bg: #0f0b09;
-  --scrollbar-track: rgba(20, 14, 11, 0.75);
-  --scrollbar-thumb: rgba(217, 95, 59, 0.32);
-  --scrollbar-thumb-hover: rgba(234, 179, 8, 0.6);
+/* A4. Космос (Space) */
+:root[data-theme="space"] {
+  --app-bg: #04050f;
+  --app-fg: #eef2ff;
+  --scrollbar-track: rgba(4, 5, 15, 0.75);
+  --scrollbar-thumb: rgba(99, 102, 241, 0.4);
+  --scrollbar-thumb-hover: rgba(34, 211, 238, 0.7);
 
-  --color-neutral-50: #fbf7f3;
-  --color-neutral-100: #f3ebe3;
-  --color-neutral-200: #e2d3c5;
-  --color-neutral-300: #c4afa0;
-  --color-neutral-400: #9d8575;
-  --color-neutral-500: #7a6456;
-  --color-neutral-600: #59463b;
-  --color-neutral-700: #3f2f27;
-  --color-neutral-800: #291e18;
-  --color-neutral-900: #1a1310;
-  --color-neutral-950: #0f0b09;
+  --color-neutral-50: #f8fafc;
+  --color-neutral-100: #eef2ff;
+  --color-neutral-200: #d8ddf7;
+  --color-neutral-300: #b2bce8;
+  --color-neutral-400: #808cc2;
+  --color-neutral-500: #5a6596;
+  --color-neutral-600: #3d4670;
+  --color-neutral-700: #293059;
+  --color-neutral-800: rgba(29, 34, 68, 0.68);
+  --color-neutral-900: rgba(11, 13, 30, 0.62);
+  --color-neutral-950: rgba(4, 5, 15, 0.54);
 
-  --color-rose-100: #ffedd5;
-  --color-rose-200: #fed7aa;
-  --color-rose-300: #fda47e;
-  --color-rose-400: #f07b54;
-  --color-rose-500: #e0633c;
-  --color-rose-600: #c84b28;
-  --color-rose-700: #a63a1e;
-  --color-rose-800: #852e19;
-  --color-rose-900: #692616;
-  --color-rose-950: #3d140b;
+  --color-rose-200: #c7d2fe;
+  --color-rose-300: #a5b4fc;
+  --color-rose-400: #818cf8;
+  --color-rose-500: #6366f1;
+  --color-rose-600: #4f46e5;
+  --color-rose-700: #4338ca;
 
-  --color-amber-100: #fef3c7;
-  --color-amber-200: #fde68a;
-  --color-amber-300: #fcd34d;
-  --color-amber-400: #fbbf24;
-  --color-amber-500: #eab308;
-  --color-amber-600: #ca8a04;
+  --color-amber-300: #67e8f9;
+  --color-amber-400: #22d3ee;
+  --color-amber-500: #06b6d4;
+  --color-amber-600: #0891b2;
 }
 
-/* 3. Tokyo Twilight (Sakura): Deep Indigo Plum, Orchid & Blossom */
+/* A5. Сакура (Sakura Twilight) */
 :root[data-theme="sakura"] {
-  --app-bg: #0b0713;
-  --scrollbar-track: rgba(16, 10, 28, 0.75);
-  --scrollbar-thumb: rgba(217, 70, 239, 0.3);
-  --scrollbar-thumb-hover: rgba(244, 114, 182, 0.6);
+  --app-bg: #12091c;
+  --app-fg: #fdf2f8;
+  --scrollbar-track: rgba(18, 9, 28, 0.7);
+  --scrollbar-thumb: rgba(244, 114, 182, 0.38);
+  --scrollbar-thumb-hover: rgba(192, 132, 252, 0.7);
 
-  --color-neutral-50: #f8f5ff;
-  --color-neutral-100: #eee8fb;
-  --color-neutral-200: #dad0f2;
-  --color-neutral-300: #b8a8dc;
-  --color-neutral-400: #8f7db9;
-  --color-neutral-500: #6b5a94;
-  --color-neutral-600: #4c3d70;
-  --color-neutral-700: #352757;
-  --color-neutral-800: #21173a;
-  --color-neutral-900: #140e24;
-  --color-neutral-950: #0b0713;
+  --color-neutral-50: #fdf2f8;
+  --color-neutral-100: #fce7f3;
+  --color-neutral-200: #f2d5ea;
+  --color-neutral-300: #d8b4d8;
+  --color-neutral-400: #a882b3;
+  --color-neutral-500: #7f5d8f;
+  --color-neutral-600: #5c3f6b;
+  --color-neutral-700: #452957;
+  --color-neutral-800: rgba(54, 30, 72, 0.68);
+  --color-neutral-900: rgba(26, 13, 39, 0.64);
+  --color-neutral-950: rgba(18, 9, 28, 0.56);
 
-  --color-rose-100: #fae8ff;
-  --color-rose-200: #f5d0fe;
-  --color-rose-300: #f0abfc;
-  --color-rose-400: #e879f9;
-  --color-rose-500: #d946ef;
-  --color-rose-600: #c026d3;
-  --color-rose-700: #a21caf;
-  --color-rose-800: #86198f;
-  --color-rose-900: #701a75;
-  --color-rose-950: #4a044e;
+  --color-rose-200: #fbcfe8;
+  --color-rose-300: #f9a8d4;
+  --color-rose-400: #f472b6;
+  --color-rose-500: #ec4899;
+  --color-rose-600: #db2777;
+  --color-rose-700: #be185d;
 
-  --color-amber-100: #ffe4e6;
-  --color-amber-200: #fecdd3;
-  --color-amber-300: #fda4af;
-  --color-amber-400: #fb7185;
-  --color-amber-500: #f43f5e;
-  --color-amber-600: #e11d48;
+  --color-amber-300: #d8b4fe;
+  --color-amber-400: #c084fc;
+  --color-amber-500: #a855f7;
+  --color-amber-600: #9333ea;
 }
 
-html, body, #root {
-  min-height: 100%;
-  margin: 0;
-  padding: 0;
-  background-color: var(--app-bg);
+/* ============================================================================
+   STATIC THEMES
+   ============================================================================ */
+
+/* Light-Theme Contrast Fix for VK 2014 */
+:root[data-theme="vk2014"] {
+  color-scheme: light;
+  --app-bg: #edeef0;
+  --app-fg: #222222;
+  --scrollbar-track: #e4e6e9;
+  --scrollbar-thumb: #b5c3d3;
+  --scrollbar-thumb-hover: #7a97b8;
+
+  --color-neutral-50: #111111;
+  --color-neutral-100: #222222;
+  --color-neutral-200: #2c2f33;
+  --color-neutral-300: #42464d;
+  --color-neutral-400: #656a72;
+  --color-neutral-500: #818c99;
+  --color-neutral-600: #adb5bd;
+  --color-neutral-700: #c7d0da;
+  --color-neutral-800: #dce1e6;
+  --color-neutral-900: #ffffff;
+  --color-neutral-950: #edeef0;
+
+  --color-rose-200: #c9d9eb;
+  --color-rose-300: #386599;
+  --color-rose-400: #4a76a8;
+  --color-rose-500: #5181b8;
+  --color-rose-600: #4a76a8;
+  --color-rose-700: #3d6491;
+
+  --color-amber-300: #2a5885;
+  --color-amber-400: #386999;
+  --color-amber-500: #5181b8;
+  --color-amber-600: #426d9e;
+}
+
+:root[data-theme="vk2014"] .text-white:not(
+  [class*="bg-rose-600"],
+  [class*="bg-rose-500"],
+  [class*="bg-emerald-600"],
+  [class*="bg-emerald-500"],
+  [class*="bg-sky-600"],
+  [class*="bg-sky-500"],
+  [class*="bg-blue-600"],
+  [class*="bg-gradient-to-"],
+  [class*="bg-black"],
+  header .text-white,
+  [class*="bg-rose-600"] *,
+  [class*="bg-rose-500"] *,
+  [class*="bg-emerald-600"] *,
+  [class*="bg-sky-600"] *,
+  [class*="bg-blue-600"] *,
+  [class*="bg-gradient-to-"] *,
+  [class*="bg-black"] *
+) {
+  color: var(--app-fg);
+}
+
+:root[data-theme="vk2014"] header {
+  background: #4a76a8 !important;
+  border-bottom: 1px solid #3c6490 !important;
+}
+
+:root[data-theme="vk2014"] header [class*="bg-neutral-900"] .text-white:not(
+  [class*="bg-rose-600"],
+  [class*="bg-emerald-600"],
+  [class*="bg-sky-600"],
+  [class*="bg-gradient-to-"]
+) {
+  color: var(--app-fg);
+}
+
+:root[data-theme="vk2014"] header > div > div > span,
+:root[data-theme="vk2014"] header > div > div > button {
+  color: #ffffff;
+}
+
+/* Telegram Night */
+:root[data-theme="telegram"] {
+  --app-bg: #0e1621;
+  --app-fg: #f5f5f5;
+  --scrollbar-track: #0e1621;
+  --scrollbar-thumb: rgba(82, 136, 193, 0.35);
+  --scrollbar-thumb-hover: rgba(82, 136, 193, 0.65);
+
+  --color-neutral-50: #f5f9fc;
+  --color-neutral-100: #e7eef5;
+  --color-neutral-200: #cedae6;
+  --color-neutral-300: #a8bdd0;
+  --color-neutral-400: #7f91a4;
+  --color-neutral-500: #5c7084;
+  --color-neutral-600: #3d4f63;
+  --color-neutral-700: #2b3c4e;
+  --color-neutral-800: #242f3d;
+  --color-neutral-900: #17212b;
+  --color-neutral-950: #0e1621;
+
+  --color-rose-200: #bfdbfe;
+  --color-rose-300: #7cc0ff;
+  --color-rose-400: #64b5f6;
+  --color-rose-500: #5288c1;
+  --color-rose-600: #2b5278;
+  --color-rose-700: #244667;
+
+  --color-amber-300: #93c5fd;
+  --color-amber-400: #60a5fa;
+  --color-amber-500: #3b82f6;
+  --color-amber-600: #2563eb;
+}
+
+/* Discord Classic */
+:root[data-theme="discord"] {
+  --app-bg: #202225;
+  --app-fg: #dcddde;
+  --scrollbar-track: #2e3338;
+  --scrollbar-thumb: #202225;
+  --scrollbar-thumb-hover: #5865f2;
+
+  --color-neutral-50: #ffffff;
+  --color-neutral-100: #f2f3f5;
+  --color-neutral-200: #dcddde;
+  --color-neutral-300: #b9bbbe;
+  --color-neutral-400: #96989d;
+  --color-neutral-500: #72767d;
+  --color-neutral-600: #4f545c;
+  --color-neutral-700: #42464d;
+  --color-neutral-800: #292b2f;
+  --color-neutral-900: #2f3136;
+  --color-neutral-950: #36393f;
+
+  --color-rose-200: #c7d2fe;
+  --color-rose-300: #a5b4fc;
+  --color-rose-400: #818cf8;
+  --color-rose-500: #5865f2;
+  --color-rose-600: #4752c4;
+  --color-rose-700: #3c45a5;
+
+  --color-amber-300: #86efac;
+  --color-amber-400: #3ba55d;
+  --color-amber-500: #2d7d46;
+  --color-amber-600: #246438;
+}
+
+/* Steam 2005 */
+:root[data-theme="steam2005"] {
+  --app-bg: #3e4637;
+  --app-fg: #dedfd6;
+  --scrollbar-track: #32392d;
+  --scrollbar-thumb: #5c6852;
+  --scrollbar-thumb-hover: #c4b550;
+
+  --color-neutral-50: #f4f5ee;
+  --color-neutral-100: #e7e8dd;
+  --color-neutral-200: #d8dacb;
+  --color-neutral-300: #bcc2ad;
+  --color-neutral-400: #9ea88e;
+  --color-neutral-500: #7e8a6f;
+  --color-neutral-600: #636f57;
+  --color-neutral-700: #6f7c62;
+  --color-neutral-800: #55614b;
+  --color-neutral-900: #4c5844;
+  --color-neutral-950: #3e4637;
+
+  --color-rose-200: #fef08a;
+  --color-rose-300: #dfd270;
+  --color-rose-400: #c4b550;
+  --color-rose-500: #b2a343;
+  --color-rose-600: #8c7e2f;
+  --color-rose-700: #726625;
+
+  --color-amber-300: #e5dc97;
+  --color-amber-400: #c4b550;
+  --color-amber-500: #a8993b;
+  --color-amber-600: #877b2d;
+}
+
+:root[data-theme="steam2005"] *:not(svg):not(path):not([role="switch"]):not(.rounded-full) {
+  border-radius: 2px !important;
+}
+
+/* PlayStation 2 */
+:root[data-theme="ps2"] {
+  --app-bg: #020617;
+  --app-fg: #e2e8f0;
+  --scrollbar-track: #020617;
+  --scrollbar-thumb: rgba(56, 189, 248, 0.35);
+  --scrollbar-thumb-hover: rgba(96, 165, 250, 0.7);
+
+  --color-neutral-50: #f0f9ff;
+  --color-neutral-100: #e0f2fe;
+  --color-neutral-200: #bae6fd;
+  --color-neutral-300: #93c5fd;
+  --color-neutral-400: #6b93c9;
+  --color-neutral-500: #476ea3;
+  --color-neutral-600: #2a4875;
+  --color-neutral-700: #1e3a6e;
+  --color-neutral-800: #122449;
+  --color-neutral-900: #08122b;
+  --color-neutral-950: #020617;
+
+  --color-rose-200: #bfdbfe;
+  --color-rose-300: #60a5fa;
+  --color-rose-400: #38bdf8;
+  --color-rose-500: #2563eb;
+  --color-rose-600: #1d4ed8;
+  --color-rose-700: #1e40af;
+
+  --color-amber-300: #a5f3fc;
+  --color-amber-400: #22d3ee;
+  --color-amber-500: #06b6d4;
+  --color-amber-600: #0891b2;
+}
+
+:root[data-theme="ps2"] body {
+  background-image: radial-gradient(circle at 25% 18%, rgba(37, 99, 235, 0.24), transparent 45%),
+    radial-gradient(circle at 80% 75%, rgba(56, 189, 248, 0.14), transparent 40%);
+  background-attachment: fixed;
+}
+
+/* Minecraft */
+:root[data-theme="minecraft"] {
+  --app-bg: #1d1d1d;
+  --app-fg: #f0f0f0;
+  --scrollbar-track: #141414;
+  --scrollbar-thumb: #55aa33;
+  --scrollbar-thumb-hover: #72cc4e;
+
+  --color-neutral-50: #ffffff;
+  --color-neutral-100: #f0f0f0;
+  --color-neutral-200: #dedede;
+  --color-neutral-300: #c2c2c2;
+  --color-neutral-400: #9d9d9d;
+  --color-neutral-500: #787878;
+  --color-neutral-600: #595959;
+  --color-neutral-700: #4c4c4c;
+  --color-neutral-800: #3a3a3a;
+  --color-neutral-900: #2a2a2a;
+  --color-neutral-950: #1d1d1d;
+
+  --color-rose-200: #bbf7d0;
+  --color-rose-300: #86efac;
+  --color-rose-400: #6ac445;
+  --color-rose-500: #55aa33;
+  --color-rose-600: #438a26;
+  --color-rose-700: #356e1d;
+
+  --color-amber-300: #fde68a;
+  --color-amber-400: #f0c040;
+  --color-amber-500: #d9a441;
+  --color-amber-600: #b5842c;
+}
+
+:root[data-theme="minecraft"] *:not(svg):not(path):not([role="switch"]):not(.rounded-full) {
+  border-radius: 0px !important;
+}
+
+:root[data-theme="minecraft"] header {
+  border-bottom: 3px solid #55aa33 !important;
+  box-shadow: inset 0 -2px 0 #356e1d;
+}
+
+/* GTA San Andreas */
+:root[data-theme="gtasa"] {
+  --app-bg: #0c0d0c;
+  --app-fg: #f3f4f3;
+  --scrollbar-track: #0c0d0c;
+  --scrollbar-thumb: rgba(46, 139, 87, 0.45);
+  --scrollbar-thumb-hover: #f08a24;
+
+  --color-neutral-50: #ffffff;
+  --color-neutral-100: #f3f4f3;
+  --color-neutral-200: #dce0dc;
+  --color-neutral-300: #b8c2b9;
+  --color-neutral-400: #8d9c8f;
+  --color-neutral-500: #68756a;
+  --color-neutral-600: #475249;
+  --color-neutral-700: #313b33;
+  --color-neutral-800: #202721;
+  --color-neutral-900: #151a16;
+  --color-neutral-950: #0c0d0c;
+
+  --color-rose-200: #bbf7d0;
+  --color-rose-300: #6ee7a0;
+  --color-rose-400: #3cb371;
+  --color-rose-500: #2e8b57;
+  --color-rose-600: #246e45;
+  --color-rose-700: #1c5837;
+
+  --color-amber-300: #fed7aa;
+  --color-amber-400: #fb923c;
+  --color-amber-500: #f08a24;
+  --color-amber-600: #c96e14;
+}
+
+/* Witcher (Ведьмак) */
+:root[data-theme="witcher"] {
+  --app-bg: #120e0b;
+  --app-fg: #ebe4dc;
+  --scrollbar-track: #120e0b;
+  --scrollbar-thumb: rgba(201, 122, 43, 0.35);
+  --scrollbar-thumb-hover: #e0913d;
+
+  --color-neutral-50: #f8f5f1;
+  --color-neutral-100: #ece6de;
+  --color-neutral-200: #d9cfc2;
+  --color-neutral-300: #bdb3a8;
+  --color-neutral-400: #998e82;
+  --color-neutral-500: #756b61;
+  --color-neutral-600: #554c44;
+  --color-neutral-700: #42372f;
+  --color-neutral-800: #2c231d;
+  --color-neutral-900: #1c1612;
+  --color-neutral-950: #120e0b;
+
+  --color-rose-200: #fde68a;
+  --color-rose-300: #f0b16a;
+  --color-rose-400: #dc8e3c;
+  --color-rose-500: #c97a2b;
+  --color-rose-600: #a85f1c;
+  --color-rose-700: #874b14;
+
+  --color-amber-300: #e5e9ee;
+  --color-amber-400: #cbd2da;
+  --color-amber-500: #9aa4b0;
+  --color-amber-600: #737d89;
+}
+
+/* AMOLED True Black */
+:root[data-theme="amoled"] {
+  --app-bg: #000000;
+  --app-fg: #f5f5f5;
+  --scrollbar-track: #000000;
+  --scrollbar-thumb: rgba(255, 255, 255, 0.2);
+  --scrollbar-thumb-hover: rgba(255, 255, 255, 0.45);
+
+  --color-neutral-50: #ffffff;
+  --color-neutral-100: #f5f5f5;
+  --color-neutral-200: #e5e5e5;
+  --color-neutral-300: #c4c4c4;
+  --color-neutral-400: #949494;
+  --color-neutral-500: #666666;
+  --color-neutral-600: #424242;
+  --color-neutral-700: #292929;
+  --color-neutral-800: #1c1c1c;
+  --color-neutral-900: #0a0a0a;
+  --color-neutral-950: #000000;
+}
+
+/* IMAX Theater */
+:root[data-theme="imax"] {
+  --app-bg: #03050a;
+  --app-fg: #eef2ff;
+  --scrollbar-track: #03050a;
+  --scrollbar-thumb: rgba(37, 99, 235, 0.45);
+  --scrollbar-thumb-hover: #e11d48;
+
+  --color-neutral-50: #f8fafc;
+  --color-neutral-100: #eef2ff;
+  --color-neutral-200: #d5ddf5;
+  --color-neutral-300: #a8b7de;
+  --color-neutral-400: #7c8fbd;
+  --color-neutral-500: #556996;
+  --color-neutral-600: #364770;
+  --color-neutral-700: #223257;
+  --color-neutral-800: #131f3b;
+  --color-neutral-900: #090f1f;
+  --color-neutral-950: #03050a;
+
+  --color-rose-200: #fecdd3;
+  --color-rose-300: #fda4af;
+  --color-rose-400: #fb7185;
+  --color-rose-500: #e11d48;
+  --color-rose-600: #be123c;
+  --color-rose-700: #9f1239;
+
+  --color-amber-300: #93c5fd;
+  --color-amber-400: #3b82f6;
+  --color-amber-500: #2563eb;
+  --color-amber-600: #1d4ed8;
+}
+
+:root[data-theme="imax"] body {
+  background-image:
+    linear-gradient(180deg, rgba(37, 99, 235, 0.14) 0%, transparent 22%, transparent 82%, rgba(225, 29, 72, 0.10) 100%);
+  background-attachment: fixed;
 }
 
 @keyframes danmaku {
@@ -216,3 +691,380 @@ html, body, #root {
 ::-webkit-scrollbar-thumb:hover {
   background: var(--scrollbar-thumb-hover);
 }
+
+/* Settings dropdown surface: crisp 86-90% opacity across all themes (especially animated) */
+.settings-menu-surface {
+  background-color: rgba(23, 23, 23, 0.90) !important;
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+:root[data-theme="newyear"] .settings-menu-surface {
+  background-color: rgba(14, 25, 48, 0.88) !important;
+}
+:root[data-theme="aurora"] .settings-menu-surface {
+  background-color: rgba(9, 22, 36, 0.88) !important;
+}
+:root[data-theme="rain"] .settings-menu-surface {
+  background-color: rgba(13, 23, 36, 0.88) !important;
+}
+:root[data-theme="space"] .settings-menu-surface {
+  background-color: rgba(11, 13, 30, 0.88) !important;
+}
+:root[data-theme="sakura"] .settings-menu-surface {
+  background-color: rgba(26, 13, 39, 0.88) !important;
+}
+:root[data-theme="vk2014"] .settings-menu-surface {
+  background-color: rgba(255, 255, 255, 0.92) !important;
+}
+:root[data-theme]:not([data-theme="newyear"]):not([data-theme="aurora"]):not([data-theme="rain"]):not([data-theme="space"]):not([data-theme="sakura"]):not([data-theme="vk2014"]) .settings-menu-surface {
+  background-color: color-mix(in srgb, var(--color-neutral-900) 90%, transparent) !important;
+}
+
+/* ============================================================================
+   THEMATIC CHAT MESSAGE BUBBLES (TikTok-inspired per active UI theme)
+   Applied via .chat-msg-bubble + (.chat-msg-self | .chat-msg-other)
+   ============================================================================ */
+
+.chat-msg-bubble {
+  position: relative;
+  overflow: visible;
+}
+
+/* Default «Кинозал» — sleek rounded velvet card with subtle top sheen */
+.chat-msg-self {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 4px 12px rgba(225, 29, 72, 0.18);
+}
+
+.chat-msg-other {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+
+/* 1A. Новогодняя ночь — Тип 1: «Снежная шапка» (default) */
+:root[data-theme="newyear"]:not([data-ny-bubble="festive"]) .chat-msg-bubble {
+  margin-top: 8px;
+  border: 1px solid rgba(224, 242, 254, 0.35);
+}
+
+:root[data-theme="newyear"]:not([data-ny-bubble="festive"]) .chat-msg-self {
+  background: linear-gradient(135deg, #be123c 0%, #9f1239 100%) !important;
+  box-shadow: 0 4px 14px rgba(225, 29, 72, 0.28), inset 0 -1px 0 rgba(224, 242, 254, 0.2);
+}
+
+:root[data-theme="newyear"]:not([data-ny-bubble="festive"]) .chat-msg-other {
+  background: linear-gradient(135deg, rgba(24, 44, 78, 0.92) 0%, rgba(16, 30, 56, 0.92) 100%) !important;
+}
+
+:root[data-theme="newyear"]:not([data-ny-bubble="festive"]) .chat-msg-bubble::before {
+  content: '';
+  position: absolute;
+  top: -6px;
+  left: 3px;
+  right: 3px;
+  height: 10px;
+  pointer-events: none;
+  border-radius: 999px 999px 42% 48%;
+  background:
+    radial-gradient(ellipse at 22% 55%, #ffffff 0%, #e0f2fe 70%, transparent 74%),
+    radial-gradient(ellipse at 56% 42%, #ffffff 0%, #bae6fd 72%, transparent 76%),
+    radial-gradient(ellipse at 82% 58%, #ffffff 0%, #e0f2fe 70%, transparent 75%),
+    linear-gradient(180deg, #ffffff 0%, #e0f2fe 65%, rgba(186, 230, 253, 0.28) 100%);
+  filter: drop-shadow(0 2px 3px rgba(186, 230, 253, 0.35));
+}
+
+:root[data-theme="newyear"]:not([data-ny-bubble="festive"]) .chat-msg-bubble::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  width: 5px;
+  height: 8px;
+  pointer-events: none;
+  border-radius: 50% 50% 80% 80%;
+  background: linear-gradient(180deg, #f0f9ff 0%, #bae6fd 100%);
+  opacity: 0.9;
+}
+
+:root[data-theme="newyear"]:not([data-ny-bubble="festive"]) .chat-msg-self::after {
+  left: 8px;
+}
+
+:root[data-theme="newyear"]:not([data-ny-bubble="festive"]) .chat-msg-other::after {
+  right: 8px;
+}
+
+/* 1B. Новогодняя ночь — Тип 2: «Гирлянда» */
+@keyframes nyBubbleTwinkle {
+  0%, 100% {
+    opacity: 1;
+    filter: brightness(1.18) drop-shadow(0 0 4px rgba(250, 204, 21, 0.55));
+  }
+  50% {
+    opacity: 0.55;
+    filter: brightness(0.92);
+  }
+}
+
+:root[data-theme="newyear"][data-ny-bubble="festive"] .chat-msg-bubble {
+  margin-top: 8px;
+  border: 1px solid rgba(250, 204, 21, 0.52);
+}
+
+:root[data-theme="newyear"][data-ny-bubble="festive"] .chat-msg-self {
+  background: linear-gradient(135deg, #b91c1c 0%, #881337 100%) !important;
+  box-shadow: 0 0 0 1px rgba(250, 204, 21, 0.25), 0 4px 16px rgba(225, 29, 72, 0.32);
+}
+
+:root[data-theme="newyear"][data-ny-bubble="festive"] .chat-msg-other {
+  background: linear-gradient(135deg, rgba(16, 48, 44, 0.9) 0%, rgba(15, 28, 52, 0.92) 100%) !important;
+  box-shadow: 0 0 0 1px rgba(250, 204, 21, 0.22), 0 4px 14px rgba(16, 185, 129, 0.16);
+}
+
+:root[data-theme="newyear"][data-ny-bubble="festive"] .chat-msg-bubble::before {
+  content: '';
+  position: absolute;
+  top: -5px;
+  left: 6px;
+  right: 6px;
+  height: 8px;
+  pointer-events: none;
+  background-image:
+    radial-gradient(circle at 6px 4px, #facc15 2.4px, transparent 3.4px),
+    radial-gradient(circle at 18px 3px, #fb7185 2.4px, transparent 3.4px),
+    radial-gradient(circle at 30px 4px, #34d399 2.4px, transparent 3.4px),
+    radial-gradient(circle at 42px 3px, #38bdf8 2.4px, transparent 3.4px);
+  background-size: 48px 8px;
+  background-repeat: repeat-x;
+  animation: nyBubbleTwinkle 2.1s ease-in-out infinite;
+}
+
+:root[data-theme="newyear"][data-ny-bubble="festive"] .chat-msg-bubble::after {
+  content: '';
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: -1px;
+  height: 3px;
+  border-radius: 999px;
+  pointer-events: none;
+  background: repeating-linear-gradient(
+    -45deg,
+    #facc15 0px,
+    #facc15 4px,
+    #be123c 4px,
+    #be123c 8px,
+    #ffffff 8px,
+    #ffffff 12px
+  );
+  opacity: 0.85;
+}
+
+/* 2. Северное сияние */
+:root[data-theme="aurora"] .chat-msg-self {
+  background: linear-gradient(135deg, #059669 0%, #0e7490 52%, #6d28d9 100%) !important;
+  border: 1px solid rgba(110, 231, 183, 0.45);
+  box-shadow: 0 4px 16px rgba(16, 185, 129, 0.28);
+}
+
+:root[data-theme="aurora"] .chat-msg-other {
+  background: rgba(11, 30, 48, 0.88) !important;
+  border: 1px solid rgba(34, 211, 238, 0.28);
+}
+
+/* 3. Дождь (Ночь) */
+:root[data-theme="rain"] .chat-msg-self {
+  background: linear-gradient(160deg, rgba(14, 165, 233, 0.88) 0%, rgba(3, 105, 161, 0.92) 100%) !important;
+  border: 1px solid rgba(186, 230, 253, 0.4);
+  box-shadow: inset 0 2px 0 rgba(224, 242, 254, 0.32), 0 4px 14px rgba(14, 165, 233, 0.22);
+}
+
+:root[data-theme="rain"] .chat-msg-other {
+  background: rgba(16, 28, 44, 0.86) !important;
+  border: 1px solid rgba(125, 211, 252, 0.24);
+  box-shadow: inset 0 1px 0 rgba(186, 230, 253, 0.16);
+}
+
+/* 4. Космос */
+:root[data-theme="space"] .chat-msg-self {
+  background: linear-gradient(135deg, #4338ca 0%, #3730a3 55%, #0e7490 100%) !important;
+  border: 1px solid rgba(165, 180, 252, 0.45);
+  box-shadow: 0 0 14px rgba(99, 102, 241, 0.32);
+}
+
+:root[data-theme="space"] .chat-msg-other {
+  background: rgba(15, 18, 42, 0.9) !important;
+  border: 1px solid rgba(34, 211, 238, 0.28);
+}
+
+:root[data-theme="space"] .chat-msg-self::before {
+  content: '✦';
+  position: absolute;
+  top: -7px;
+  right: 8px;
+  font-size: 10px;
+  color: #e0f2fe;
+  text-shadow: 0 0 6px #67e8f9;
+  pointer-events: none;
+}
+
+/* 5. Сакура */
+:root[data-theme="sakura"] .chat-msg-bubble {
+  margin-top: 4px;
+}
+
+:root[data-theme="sakura"] .chat-msg-self {
+  background: linear-gradient(135deg, #db2777 0%, #a21caf 100%) !important;
+  border: 1px solid rgba(251, 207, 232, 0.55);
+  box-shadow: 0 4px 14px rgba(236, 72, 153, 0.28);
+}
+
+:root[data-theme="sakura"] .chat-msg-other {
+  background: rgba(42, 22, 58, 0.88) !important;
+  border: 1px solid rgba(249, 168, 212, 0.35);
+}
+
+:root[data-theme="sakura"] .chat-msg-bubble::before {
+  content: '🌸';
+  position: absolute;
+  top: -8px;
+  font-size: 10px;
+  line-height: 1;
+  pointer-events: none;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.35));
+}
+
+:root[data-theme="sakura"] .chat-msg-self::before {
+  left: -3px;
+}
+
+:root[data-theme="sakura"] .chat-msg-other::before {
+  right: -3px;
+}
+
+/* 6. VK 2014 */
+:root[data-theme="vk2014"] .chat-msg-bubble {
+  border-radius: 6px !important;
+}
+
+:root[data-theme="vk2014"] .chat-msg-self {
+  background: #4a76a8 !important;
+  color: #ffffff !important;
+  border: 1px solid #3d6491;
+  box-shadow: none;
+}
+
+:root[data-theme="vk2014"] .chat-msg-other {
+  background: #ffffff !important;
+  color: #222222 !important;
+  border: 1px solid #d3d9de;
+  box-shadow: none;
+}
+
+/* 7. Telegram Night */
+:root[data-theme="telegram"] .chat-msg-self {
+  background: #2b5278 !important;
+  border: 1px solid rgba(100, 181, 246, 0.28);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.25);
+}
+
+:root[data-theme="telegram"] .chat-msg-other {
+  background: #182533 !important;
+  border: 1px solid rgba(82, 136, 193, 0.16);
+}
+
+/* 8. Discord Classic */
+:root[data-theme="discord"] .chat-msg-self {
+  background: #4752c4 !important;
+  border-left: 3px solid #a5b4fc;
+}
+
+:root[data-theme="discord"] .chat-msg-other {
+  background: #2f3136 !important;
+  border-left: 3px solid #3ba55d;
+}
+
+/* 9. Steam 2005 */
+:root[data-theme="steam2005"] .chat-msg-self {
+  background: #5b694f !important;
+  border: 1px solid #c4b550;
+  box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.18), inset -1px -1px 0 rgba(0, 0, 0, 0.45);
+}
+
+:root[data-theme="steam2005"] .chat-msg-other {
+  background: #4c5844 !important;
+  border: 1px solid #2e3528;
+  box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.12);
+}
+
+/* 10. PlayStation 2 */
+:root[data-theme="ps2"] .chat-msg-self {
+  background: linear-gradient(135deg, #1d4ed8 0%, #0f2b66 100%) !important;
+  border: 1px solid rgba(96, 165, 250, 0.55);
+  box-shadow: 0 0 12px rgba(37, 99, 235, 0.35), inset 0 1px 0 rgba(186, 230, 253, 0.35);
+}
+
+:root[data-theme="ps2"] .chat-msg-other {
+  background: rgba(8, 18, 43, 0.92) !important;
+  border: 1px solid rgba(56, 189, 248, 0.3);
+}
+
+/* 11. Minecraft */
+:root[data-theme="minecraft"] .chat-msg-self {
+  background: #438a26 !important;
+  border: 2px solid #224414;
+  box-shadow: inset 2px 2px 0 #72cc4e, inset -2px -2px 0 #2e5d19;
+}
+
+:root[data-theme="minecraft"] .chat-msg-other {
+  background: #3a3a3a !important;
+  border: 2px solid #181818;
+  box-shadow: inset 2px 2px 0 #5b5b5b, inset -2px -2px 0 #222222;
+}
+
+/* 12. GTA San Andreas */
+:root[data-theme="gtasa"] .chat-msg-self {
+  background: linear-gradient(135deg, #246e45 0%, #16472c 100%) !important;
+  border: 1.5px solid #f08a24;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.45);
+}
+
+:root[data-theme="gtasa"] .chat-msg-other {
+  background: #1a211b !important;
+  border: 1.5px solid rgba(46, 139, 87, 0.6);
+}
+
+/* 13. Ведьмак */
+:root[data-theme="witcher"] .chat-msg-self {
+  background: linear-gradient(135deg, #874b14 0%, #4d290c 100%) !important;
+  border: 1px solid #dc8e3c;
+  box-shadow: inset 0 0 0 1px rgba(253, 230, 138, 0.18), 0 4px 12px rgba(0, 0, 0, 0.45);
+}
+
+:root[data-theme="witcher"] .chat-msg-other {
+  background: #221a15 !important;
+  border: 1px solid rgba(184, 192, 200, 0.28);
+}
+
+/* 14. AMOLED Black */
+:root[data-theme="amoled"] .chat-msg-self {
+  background: #000000 !important;
+  border: 1px solid #e11d48;
+  box-shadow: none;
+}
+
+:root[data-theme="amoled"] .chat-msg-other {
+  background: #000000 !important;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  box-shadow: none;
+}
+
+/* 15. IMAX */
+:root[data-theme="imax"] .chat-msg-self {
+  background: linear-gradient(135deg, #be123c 0%, #1d4ed8 100%) !important;
+  border: 1px solid rgba(147, 197, 253, 0.38);
+  box-shadow: 0 4px 14px rgba(37, 99, 235, 0.25);
+}
+
+:root[data-theme="imax"] .chat-msg-other {
+  background: #0b1429 !important;
+  border: 1px solid rgba(37, 99, 235, 0.36);
+}
+
