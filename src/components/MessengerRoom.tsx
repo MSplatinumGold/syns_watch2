@@ -63,6 +63,7 @@ import {
   resolveServerUrl,
   setNetworkConnectionMode,
 } from '../utils/serverConfig.ts';
+import { InlineMediaTray } from './InlineMediaTray.tsx';
 
 const MAX_CHAT_MEDIA_BYTES = 10 * 1024 * 1024;
 
@@ -91,6 +92,7 @@ interface MessengerRoomProps {
   onDismissIncoming: (transferId: string) => void;
   onDismissOutgoing: (key: string) => void;
   onOpenQrInvite?: (code: string) => void;
+  inlineMediaTrayEnabled?: boolean;
 }
 
 type TimelineItem =
@@ -179,6 +181,7 @@ export const MessengerRoom: React.FC<MessengerRoomProps> = ({
   onDismissIncoming,
   onDismissOutgoing,
   onOpenQrInvite,
+  inlineMediaTrayEnabled = false,
 }) => {
   const [inputText, setInputText] = useState('');
   const [codeInput, setCodeInput] = useState('');
@@ -193,6 +196,7 @@ export const MessengerRoom: React.FC<MessengerRoomProps> = ({
   );
   const stickerSync = useStickerSyncState();
   const [showStickers, setShowStickers] = useState(false);
+  const [showInlineMediaTray, setShowInlineMediaTray] = useState(false);
   const [activeStickerPackId, setActiveStickerPackId] = useState(() => {
     const pinned = getPinnedStickerPackIds();
     return pinned[0] || stickerPacks[0]?.id || 'persik';
@@ -1319,6 +1323,15 @@ export const MessengerRoom: React.FC<MessengerRoomProps> = ({
             </div>
           )}
 
+          {inlineMediaTrayEnabled && showInlineMediaTray && (
+            <InlineMediaTray
+              disabled={!isConnected || isUploadingMedia}
+              onSelectFile={(file) => void handleQueueFiles([file])}
+              onOpenSystemPicker={() => fileInputRef.current?.click()}
+              onClose={() => setShowInlineMediaTray(false)}
+            />
+          )}
+
           {/* Main Input Row (Telegram-style unified bar: supports text, stickers, and any file via paperclip) */}
           <form
             onSubmit={handleSend}
@@ -1337,10 +1350,25 @@ export const MessengerRoom: React.FC<MessengerRoomProps> = ({
 
             <button
               type="button"
-              onClick={() => fileInputRef.current?.click()}
+              onClick={() => {
+                if (inlineMediaTrayEnabled) {
+                  setShowStickers(false);
+                  setShowInlineMediaTray((prev) => !prev);
+                } else {
+                  fileInputRef.current?.click();
+                }
+              }}
               disabled={!isConnected || isUploadingMedia}
-              className="p-2 rounded-xl text-neutral-400 hover:text-white hover:bg-neutral-800/70 flex items-center justify-center transition cursor-pointer shrink-0 disabled:opacity-35"
-              title="Прикрепить фото, видео или любой файл"
+              className={`p-2 rounded-xl flex items-center justify-center transition cursor-pointer shrink-0 disabled:opacity-35 ${
+                inlineMediaTrayEnabled && showInlineMediaTray
+                  ? 'text-rose-400 hover:bg-neutral-800/70'
+                  : 'text-neutral-400 hover:text-white hover:bg-neutral-800/70'
+              }`}
+              title={
+                inlineMediaTrayEnabled
+                  ? 'Открыть встроенную ленту фото и видео'
+                  : 'Прикрепить фото, видео или любой файл'
+              }
             >
               <Paperclip className="w-5 h-5" />
             </button>

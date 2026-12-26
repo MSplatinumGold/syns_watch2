@@ -30,6 +30,8 @@ import {
   QrCode,
   Smile,
   Layers,
+  Images,
+  Box,
 } from 'lucide-react';
 import { copyToClipboard } from '../utils/format.ts';
 import { APP_VERSION, CHANGELOG } from '../utils/changelog.ts';
@@ -98,8 +100,9 @@ interface NavbarProps {
   showQuickEmojis?: boolean;
   onToggleShowQuickEmojis?: (enabled: boolean) => void;
   showVideoTabsInNavbar?: boolean;
-  activeVideoTab?: 'chat' | 'playlist' | 'participants';
-  onSelectVideoTab?: (tab: 'chat' | 'playlist' | 'participants') => void;
+  activeVideoTab?: 'chat' | 'playlist' | 'participants' | 'cinema3d';
+  onSelectVideoTab?: (tab: 'chat' | 'playlist' | 'participants' | 'cinema3d') => void;
+  hasActive3DRoom?: boolean;
   unreadVideoChatCount?: number;
   activeBetaTab?: 'chat' | 'playlist' | 'users';
   onSelectBetaTab?: (tab: 'chat' | 'playlist' | 'users') => void;
@@ -111,6 +114,8 @@ interface NavbarProps {
   onServerSwitched?: (newUrl: string) => void;
   onOpenMechanics?: (tab?: MechanicsTabId) => void;
   onOpenServerTraffic?: () => void;
+  inlineMediaTrayEnabled?: boolean;
+  onToggleInlineMediaTray?: (enabled: boolean) => void;
 }
 
 export const Navbar: React.FC<NavbarProps> = ({
@@ -164,6 +169,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   showVideoTabsInNavbar = false,
   activeVideoTab = 'chat',
   onSelectVideoTab,
+  hasActive3DRoom = false,
   unreadVideoChatCount = 0,
   activeBetaTab = 'chat',
   onSelectBetaTab,
@@ -175,6 +181,8 @@ export const Navbar: React.FC<NavbarProps> = ({
   onServerSwitched,
   onOpenMechanics,
   onOpenServerTraffic,
+  inlineMediaTrayEnabled = false,
+  onToggleInlineMediaTray,
 }) => {
   const [copied, setCopied] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
@@ -321,7 +329,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   );
 
   return (
-    <header className="pt-[var(--safe-top)] pl-[max(0.625rem,var(--safe-left))] pr-[max(0.625rem,var(--safe-right))] md:pl-[max(1rem,var(--safe-left))] md:pr-[max(1rem,var(--safe-right))] border-b border-neutral-800 bg-neutral-950/95 flex flex-col shrink-0 z-30">
+    <header className="pt-[var(--safe-top)] pl-[max(0.625rem,var(--safe-left))] pr-[max(0.625rem,var(--safe-right))] md:pl-[max(1rem,var(--safe-left))] md:pr-[max(1rem,var(--safe-right))] border-b border-neutral-800 bg-neutral-950/95 flex flex-col shrink-0 z-[60] relative">
       <div className="h-12 md:h-14 flex items-center justify-between gap-2">
         {/* Left: Room Code pill when inside an active room (replaces collapsed red dot), otherwise brand badge */}
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 min-w-0">
@@ -486,6 +494,23 @@ export const Navbar: React.FC<NavbarProps> = ({
             >
               <Users className="w-4 h-4 shrink-0" />
             </button>
+
+            <button
+              type="button"
+              onClick={() => onSelectVideoTab('cinema3d')}
+              title={hasActive3DRoom ? '3D-комната активна' : '3D-комнаты'}
+              aria-label="3D-комнаты"
+              className={`relative w-8 h-8 rounded-lg flex items-center justify-center transition cursor-pointer ${
+                activeVideoTab === 'cinema3d'
+                  ? 'bg-fuchsia-600 text-white shadow'
+                  : 'text-fuchsia-300 hover:text-white'
+              }`}
+            >
+              <Box className="w-4 h-4 shrink-0" />
+              {hasActive3DRoom && activeVideoTab !== 'cinema3d' && (
+                <span className="absolute top-1 right-1 w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+              )}
+            </button>
           </nav>
         ) : activeAppTab === 'beta' && ytRoomCode && onSelectBetaTab ? (
           <nav
@@ -603,7 +628,7 @@ export const Navbar: React.FC<NavbarProps> = ({
           </button>
 
           {showSettings && (
-            <div className="settings-menu-surface absolute right-0 top-full mt-2 w-80 max-w-[calc(100vw-1.5rem)] max-h-[82vh] overflow-y-auto p-3.5 bg-neutral-900/90 border border-neutral-700/80 rounded-2xl shadow-2xl z-50 text-left space-y-3.5">
+            <div className="settings-menu-surface absolute right-0 top-full mt-2 w-80 max-w-[calc(100vw-1.5rem)] max-h-[82vh] overflow-y-auto p-3.5 bg-neutral-900/90 border border-neutral-700/80 rounded-2xl shadow-2xl z-[70] text-left space-y-3.5">
               <div className="flex items-center justify-between pb-2 border-b border-neutral-800">
                 <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
                   <Settings className="w-3.5 h-3.5 text-rose-400" />
@@ -903,6 +928,41 @@ export const Navbar: React.FC<NavbarProps> = ({
                       showQuickEmojis ? 'bg-rose-600 justify-end' : 'bg-neutral-800 border border-neutral-700 justify-start'
                     }`}
                     title={showQuickEmojis ? 'Скрыть полоску эмоций' : 'Показать полоску эмоций'}
+                  >
+                    <span className="w-4 h-4 rounded-full bg-white shadow-sm block" />
+                  </button>
+                </div>
+              )}
+
+              {/* Inline Media Tray Toggle (default off = classic system gallery picker) */}
+              {onToggleInlineMediaTray && (
+                <div className="pt-2.5 border-t border-neutral-800 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Images className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                    <div className="min-w-0">
+                      <div className="text-[11px] font-medium text-neutral-200 leading-tight">
+                        Встроенная лента медиа
+                      </div>
+                      <div className="text-[10px] text-neutral-500 leading-tight mt-0.5">
+                        {inlineMediaTrayEnabled
+                          ? 'Фото и видео над чатом рядом с видео'
+                          : 'Выкл — стандартная галерея с переходом'}
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={inlineMediaTrayEnabled}
+                    onClick={() => onToggleInlineMediaTray(!inlineMediaTrayEnabled)}
+                    className={`w-9 h-5 rounded-full transition-colors p-0.5 shrink-0 cursor-pointer flex items-center ${
+                      inlineMediaTrayEnabled ? 'bg-rose-600 justify-end' : 'bg-neutral-800 border border-neutral-700 justify-start'
+                    }`}
+                    title={
+                      inlineMediaTrayEnabled
+                        ? 'Вернуть стандартную галерею'
+                        : 'Включить встроенную ленту медиа'
+                    }
                   >
                     <span className="w-4 h-4 rounded-full bg-white shadow-sm block" />
                   </button>
@@ -1356,7 +1416,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                         <span>{APP_VERSION}</span>
                       </div>
                     </div>
-                    <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-[10px] font-semibold text-emerald-300">
+                    <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[10px] font-semibold">
                       Актуально
                     </span>
                   </div>

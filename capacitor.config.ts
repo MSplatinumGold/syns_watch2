@@ -12,6 +12,11 @@ const config = {
     allowMixedContent: true,
     webContentsDebuggingEnabled: false,
   },
+  plugins: {
+    CapacitorUpdater: {
+      autoUpdate: false,
+    },
+  },
 };
 
 export default config;

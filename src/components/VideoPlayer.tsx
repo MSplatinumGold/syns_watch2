@@ -25,6 +25,7 @@ import {
   Share2,
   Download,
   SkipForward,
+  Box,
 } from 'lucide-react';
 import type {
   PlaylistItem,
@@ -86,6 +87,9 @@ interface VideoPlayerProps {
   subscribeRemoteDraw?: (cb: (packet: DrawStrokePacket) => void) => () => void;
   onDisableVideoDraw?: () => void;
   onToggleTheater?: () => void;
+  onVideoElementChange?: (el: HTMLVideoElement | null) => void;
+  is3DMode?: boolean;
+  onToggle3DMode?: () => void;
 }
 
 export const VideoPlayer: React.FC<VideoPlayerProps> = ({
@@ -130,8 +134,17 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   subscribeRemoteDraw,
   onDisableVideoDraw,
   onToggleTheater,
+  onVideoElementChange,
+  is3DMode = false,
+  onToggle3DMode,
 }) => {
-  const videoRef = useRef<HTMLVideoElement>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const onVideoElementChangeRef = useRef(onVideoElementChange);
+  onVideoElementChangeRef.current = onVideoElementChange;
+  const setVideoNode = useCallback((node: HTMLVideoElement | null) => {
+    videoRef.current = node;
+    onVideoElementChangeRef.current?.(node);
+  }, []);
   const containerRef = useRef<HTMLDivElement>(null);
   const drawCanvasRef = useRef<HTMLCanvasElement>(null);
   const seekbarRef = useRef<HTMLDivElement>(null);
@@ -1256,7 +1269,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       {/* Video Element, P2P Swarm Prompt, Local File Prompt, or Empty State */}
       {videoSourceUrl ? (
         <video
-          ref={videoRef}
+          ref={setVideoNode}
           src={videoSourceUrl}
           preload={isLocalFile || playbackState.isPlaying || hasPlaybackStarted ? 'auto' : 'metadata'}
           playsInline
@@ -1680,6 +1693,22 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                     : '(разная версия)'}
                 </span>
               )}
+            </button>
+          )}
+
+          {onToggle3DMode && (
+            <button
+              type="button"
+              onClick={onToggle3DMode}
+              className={`px-2.5 py-1 rounded-full text-xs font-medium flex items-center gap-1.5 transition cursor-pointer border ${
+                is3DMode
+                  ? 'bg-fuchsia-500/25 text-fuchsia-200 border-fuchsia-400/50'
+                  : 'bg-neutral-800/80 text-neutral-300 border-neutral-700/50 hover:bg-neutral-700/80 hover:text-white'
+              }`}
+              title="Тестовый режим: 3D-кинозал (для локальных файлов)"
+            >
+              <Box className="w-3.5 h-3.5 shrink-0" />
+              <span>3D</span>
             </button>
           )}
 

@@ -1,0 +1,238 @@
+name: Build & Publish Auto-Updates
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      build_apk:
+        description: 'Собрать и опубликовать подписанный Android APK'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: auto-update-release
+  cancel-in-progress: true
+
+jobs:
+  publish-ota-bundle:
+    name: Web OTA Bundle (GitHub Releases)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build clean frontend bundle (no .gz/.br)
+        run: npm run build:apk
+
+      - name: Package OTA zip & manifest
+        env:
+          REPO_NAME: ${{ github.repository }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const path = require("path");
+            const crypto = require("crypto");
+            const { execFileSync } = require("child_process");
+
+            const ver = JSON.parse(fs.readFileSync("version.json", "utf8"));
+            const outDir = path.resolve("release-assets");
+            fs.mkdirSync(outDir, { recursive: true });
+
+            const zipPath = path.join(outDir, "syncwatch-web-bundle.zip");
+            execFileSync("zip", ["-r", "-q", zipPath, "."], { cwd: path.resolve("dist") });
+
+            const zipBuf = fs.readFileSync(zipPath);
+            const webBundleSha256 = crypto.createHash("sha256").update(zipBuf).digest("hex");
+            const baseUrl = `https://github.com/${process.env.REPO_NAME}/releases/download/ota-latest`;
+
+            const manifest = {
+              version: ver.version,
+              versionCode: ver.versionCode,
+              minSupportedVersion: ver.minSupportedVersion || "1.0.0",
+              channel: ver.channel || "Release",
+              notes: ver.notes || "",
+              updatedAt: ver.updatedAt || new Date().toISOString().slice(0, 10),
+              webBundleUrl: `${baseUrl}/syncwatch-web-bundle.zip`,
+              webBundleSha256,
+            };
+
+            fs.writeFileSync(
+              path.join(outDir, "update-manifest.json"),
+              JSON.stringify(manifest, null, 2) + "\n"
+            );
+            console.log("Prepared manifest:", manifest);
+          '
+
+      - name: Publish OTA assets to rolling ota-latest release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ota-latest
+          name: Latest OTA & APK Updates
+          body: |
+            Автоматически обновляемый релиз для Web и Android OTA (`syncwatch-web-bundle.zip`).
+            Опциональный подписанный APK (`syncwatch-party.apk`) собирается автоматически при добавлении keystore в секреты репозитория.
+          files: |
+            release-assets/syncwatch-web-bundle.zip
+            release-assets/update-manifest.json
+          make_latest: "true"
+
+      - name: Share manifest for optional APK job
+        uses: actions/upload-artifact@v4
+        with:
+          name: ota-manifest
+          path: release-assets/update-manifest.json
+          retention-days: 1
+
+  build-android-apk:
+    name: Signed Android APK (when keystore secrets are set)
+    needs: publish-ota-bundle
+    runs-on: ubuntu-latest
+    if: >-
+      github.event.inputs.build_apk == 'true' ||
+      contains(github.event.head_commit.message, '[apk]')
+    env:
+      KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+    steps:
+      - name: Check signing secrets availability
+        id: check_secrets
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "Skipping signed APK build: keystore secrets are not configured yet."
+          fi
+
+      - name: Checkout repository
+        if: steps.check_secrets.outputs.ready == 'true'
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        if: steps.check_secrets.outputs.ready == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Java 21
+        if: steps.check_secrets.outputs.ready == 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Install dependencies & Capacitor
+        if: steps.check_secrets.outputs.ready == 'true'
+        run: |
+          npm ci
+          npm install --no-save @capacitor/core @capacitor/cli @capacitor/android @capgo/capacitor-updater
+
+      - name: Build web bundle & prepare Android project
+        if: steps.check_secrets.outputs.ready == 'true'
+        run: |
+          npm run build:apk
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+          npx cap sync android
+
+      - name: Decode keystore safely to runner temp dir
+        if: steps.check_secrets.outputs.ready == 'true'
+        run: |
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.jks"
+
+      - name: Build & sign release APK
+        if: steps.check_secrets.outputs.ready == 'true'
+        working-directory: android
+        run: |
+          node -e '
+            const fs = require("fs");
+            const ver = JSON.parse(fs.readFileSync("../version.json", "utf8"));
+            let gradle = fs.readFileSync("app/build.gradle", "utf8");
+            gradle = gradle.replace(/versionCode\s+\d+/, `versionCode ${Number(ver.versionCode) || 1}`);
+            gradle = gradle.replace(/versionName\s+"[^"]+"/, `versionName "${String(ver.version).replace(/[^0-9A-Za-z._-]/g, "")}"`);
+            fs.writeFileSync("app/build.gradle", gradle);
+          '
+          ./gradlew assembleRelease \
+            -Pandroid.injected.signing.store.file="$RUNNER_TEMP/release.jks" \
+            -Pandroid.injected.signing.store.password="$KEYSTORE_PASSWORD" \
+            -Pandroid.injected.signing.key.alias="$KEY_ALIAS" \
+            -Pandroid.injected.signing.key.password="$KEY_PASSWORD"
+
+      - name: Download OTA manifest artifact
+        if: steps.check_secrets.outputs.ready == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: ota-manifest
+          path: release-assets
+
+      - name: Package APK & update manifest with APK SHA-256
+        if: steps.check_secrets.outputs.ready == 'true'
+        env:
+          REPO_NAME: ${{ github.repository }}
+        run: |
+          mkdir -p release-assets
+          cp android/app/build/outputs/apk/release/app-release.apk release-assets/syncwatch-party.apk
+          node -e '
+            const fs = require("fs");
+            const crypto = require("crypto");
+            const ver = JSON.parse(fs.readFileSync("version.json", "utf8"));
+            const existing = fs.existsSync("release-assets/update-manifest.json")
+              ? JSON.parse(fs.readFileSync("release-assets/update-manifest.json", "utf8"))
+              : {};
+            const baseUrl = `https://github.com/${process.env.REPO_NAME}/releases/download/ota-latest`;
+
+            const apkSha256 = crypto.createHash("sha256")
+              .update(fs.readFileSync("release-assets/syncwatch-party.apk"))
+              .digest("hex");
+
+            const manifest = {
+              ...existing,
+              version: ver.version,
+              versionCode: ver.versionCode,
+              minSupportedVersion: ver.minSupportedVersion || "1.0.0",
+              channel: ver.channel || "Release",
+              notes: ver.notes || "",
+              updatedAt: ver.updatedAt || new Date().toISOString().slice(0, 10),
+              webBundleUrl: existing.webBundleUrl || `${baseUrl}/syncwatch-web-bundle.zip`,
+              apkVersionCode: ver.versionCode,
+              apkUrl: `${baseUrl}/syncwatch-party.apk`,
+              apkSha256,
+            };
+            fs.writeFileSync(
+              "release-assets/update-manifest.json",
+              JSON.stringify(manifest, null, 2) + "\n"
+            );
+          '
+
+      - name: Upload signed APK & updated manifest to ota-latest release
+        if: steps.check_secrets.outputs.ready == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ota-latest
+          files: |
+            release-assets/syncwatch-party.apk
+            release-assets/update-manifest.json
+          make_latest: "true"
+
+      - name: Shred temporary keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.jks"

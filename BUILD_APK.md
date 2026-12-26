@@ -66,3 +66,19 @@ npx cap sync android
 
 Готовый файл появится по пути:  
 `android/app/build/outputs/apk/debug/app-debug.apk`
+
+## 5. Автообновление Web и Android через GitHub Releases
+
+В репозиторий добавлен workflow `.github/workflows/auto-update.yml`:
+
+- **При каждом push в `main`** (тот же коммит, что идёт на Render): автоматически собирается лёгкий OTA веб-бандл `syncwatch-web-bundle.zip` + `update-manifest.json` с SHA-256 и публикуется в скользящий релиз `ota-latest` (бинарники не попадают в git-историю).
+- **Для сервера Render** (опционально, в Environment Variables):
+  - `GITHUB_REPO=ваш-логин/ваш-репозиторий` (для публичного репозитория токены не нужны).
+  - Либо `UPDATE_MANIFEST_URL=https://github.com/.../releases/download/ota-latest/update-manifest.json`.
+- **Для автоматической сборки подписанного APK** добавьте 4 секрета в GitHub (**Settings → Secrets and variables → Actions**):
+  - `ANDROID_KEYSTORE_BASE64` — содержимое `.jks`/`.keystore` в Base64
+  - `ANDROID_KEYSTORE_PASSWORD` — пароль keystore
+  - `ANDROID_KEY_ALIAS` — alias ключа
+  - `ANDROID_KEY_PASSWORD` — пароль ключа
+  После добавления секретов сборка подписанного `syncwatch-party.apk` запускается вручную через **Actions → Run workflow (`build_apk`)** или автоматически при `[apk]` в сообщении коммита (не забудьте увеличить `version` и `versionCode` в `version.json`).
+

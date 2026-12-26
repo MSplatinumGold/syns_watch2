@@ -22,7 +22,6 @@ import {
   Pin,
   PinOff,
   RefreshCw,
-  Tag,
   User as UserIcon,
   ChevronLeft,
 } from 'lucide-react';
@@ -35,6 +34,7 @@ import type {
 } from '../types/watchparty.ts';
 import type { MechanicsTabId } from '../utils/mechanics.ts';
 import { formatBytes, parseTime } from '../utils/format.ts';
+import { InlineMediaTray } from './InlineMediaTray.tsx';
 import {
   getPinnedStickerPackIds,
   refreshStickerPacksFromServer,
@@ -120,8 +120,6 @@ const POPOVER_QUICK_ACTIONS = [
   { label: '❤️ Люблю', word: 'люблю' },
 ];
 
-const PRESET_PREFIXES = ['🎬 Киноман', '🐱 Котик', '👑 Легенда', '🔥 Босс', '😴 Сонный'];
-
 const maskSpoilersPreview = (text: string) =>
   text.replace(/\|\|[\s\S]+?\|\|/g, '[спойлер]');
 
@@ -173,6 +171,7 @@ interface ChatPanelProps {
   isHost?: boolean;
   isKeyboardOpen?: boolean;
   showQuickEmojis?: boolean;
+  inlineMediaTrayEnabled?: boolean;
   typingNicknames?: string[];
   roomUploadProgress?: RoomUploadProgress | null;
   pinnedMessage?: PinnedChatMessage | null;
@@ -187,6 +186,8 @@ interface ChatPanelProps {
   onLocalMediaMessageSent?: (message: ChatMessage) => void;
   onSetUserPrefix?: (targetUserId: string, prefix: string) => void;
   onOpenMechanics?: (tab?: MechanicsTabId) => void;
+  onJoin3DRoom?: () => void;
+  active3DRoomType?: string | null;
 }
 
 const QUICK_EMOJIS = ['👍', '❤️', '😂', '😮', '😢', '🔥'];
@@ -200,6 +201,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   isHost = false,
   isKeyboardOpen = false,
   showQuickEmojis = false,
+  inlineMediaTrayEnabled = false,
   typingNicknames = [],
   roomUploadProgress = null,
   pinnedMessage = null,
@@ -212,7 +214,8 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   onSendFloatingEmoji,
   onSeekToTimecode,
   onLocalMediaMessageSent,
-  onSetUserPrefix,
+  onJoin3DRoom,
+  active3DRoomType,
 }) => {
   const stickerPacks = useStickerPacks();
   const pinnedPackIds = usePinnedStickerPackIds();
@@ -240,8 +243,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   const [unreadInFeed, setUnreadInFeed] = useState(0);
   const [showMemberMenu, setShowMemberMenu] = useState(false);
   const [selectedMemberId, setSelectedMemberId] = useState<string | null>(null);
-  const [memberPrefixInput, setMemberPrefixInput] = useState('');
-  const [prefixSavedFlash, setPrefixSavedFlash] = useState(false);
+  const [showInlineMediaTray, setShowInlineMediaTray] = useState(false);
 
   const containerRef = useRef<HTMLDivElement>(null);
   const memberMenuRef = useRef<HTMLDivElement>(null);
@@ -262,15 +264,17 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   }, []);
 
   useEffect(() => {
-    if (!activeMenuMessageId && !showStickerPicker) return;
+    if (!activeMenuMessageId && !showStickerPicker && !showInlineMediaTray) return;
     const handleClose = () => {
       setActiveMenuMessageId(null);
       setShowStickerPicker(false);
+      setShowInlineMediaTray(false);
     };
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setActiveMenuMessageId(null);
         setShowStickerPicker(false);
+        setShowInlineMediaTray(false);
       }
     };
     document.addEventListener('click', handleClose);
@@ -279,7 +283,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
       document.removeEventListener('click', handleClose);
       document.removeEventListener('keydown', handleKeyDown);
     };
-  }, [activeMenuMessageId, showStickerPicker]);
+  }, [activeMenuMessageId, showStickerPicker, showInlineMediaTray]);
 
   useEffect(() => {
     if (!pendingFile) {
@@ -560,8 +564,15 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
         setShowMemberMenu(false);
       }
     };
+    const handleEscape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowMemberMenu(false);
+    };
     document.addEventListener('mousedown', handleOutside);
-    return () => document.removeEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleEscape);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleEscape);
+    };
   }, [showMemberMenu]);
 
   const userList = useMemo(() => Object.values(users), [users]);
@@ -572,14 +583,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
       const next = !prev;
       if (next) {
         const others = userList.filter((u) => u.id !== currentUserId);
-        if (others.length === 1) {
-          setSelectedMemberId(others[0].id);
-          setMemberPrefixInput(others[0].prefix || '');
-        } else {
-          setSelectedMemberId(null);
-          setMemberPrefixInput('');
-        }
-        setPrefixSavedFlash(false);
+        setSelectedMemberId(others.length === 1 ? others[0].id : null);
       }
       return next;
     });
@@ -587,8 +591,6 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
 
   const handleSelectMember = (target: User) => {
     setSelectedMemberId(target.id);
-    setMemberPrefixInput(target.prefix || '');
-    setPrefixSavedFlash(false);
   };
 
   const handleActionOnMember = (target: User, word: string) => {
@@ -603,13 +605,6 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
         };
     onSendMessage(word, replyRef);
     setShowMemberMenu(false);
-  };
-
-  const handleSaveMemberPrefix = (targetUserId: string, value: string) => {
-    if (!onSetUserPrefix) return;
-    onSetUserPrefix(targetUserId, value.trim().slice(0, 18));
-    setPrefixSavedFlash(true);
-    setTimeout(() => setPrefixSavedFlash(false), 1400);
   };
 
   const handleQuickEmoji = (emoji: string) => {
@@ -798,15 +793,15 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
 
       {/* Messages Feed (collapsed when mobile keyboard is open so video stays visible) */}
       <div className={isKeyboardOpen ? 'hidden' : 'relative flex-1 min-h-0 flex flex-col'}>
-      {/* Floating top-right participant quick-actions button & popover */}
+      {/* Floating top-right participant quick-actions button & compact popover (prefix editing lives in People tab) */}
       <div ref={memberMenuRef} className="absolute top-2.5 right-2.5 z-20">
         <button
           type="button"
           onClick={openMemberMenu}
           aria-expanded={showMemberMenu}
           aria-label="Участники и быстрые действия"
-          title="Выбрать участника: действия и префикс"
-          className={`relative w-8 h-8 rounded-xl border backdrop-blur-md shadow-lg flex items-center justify-center transition cursor-pointer ${
+          title="Выбрать участника: быстрые действия"
+          className={`relative w-8 h-8 rounded-xl border shadow-lg flex items-center justify-center transition cursor-pointer ${
             showMemberMenu
               ? 'bg-rose-500/20 border-rose-500/50 text-rose-300'
               : 'bg-neutral-900/90 hover:bg-neutral-800 border-neutral-700/80 text-neutral-300 hover:text-white'
@@ -823,7 +818,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
         {showMemberMenu && (
           <div
             onClick={(e) => e.stopPropagation()}
-            className="absolute right-0 top-full mt-2 w-72 max-w-[calc(100vw-2rem)] bg-neutral-900/95 backdrop-blur-md border border-neutral-700/80 rounded-2xl shadow-2xl overflow-hidden text-left"
+            className="settings-menu-surface absolute right-0 top-full mt-2 w-72 max-w-[calc(100vw-2rem)] border border-neutral-700/80 rounded-2xl shadow-2xl overflow-hidden text-left"
           >
             {/* Header */}
             <div className="px-3 py-2 bg-neutral-950/70 border-b border-neutral-800 flex items-center justify-between gap-2">
@@ -898,7 +893,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                 })}
               </div>
             ) : (
-              <div className="p-2.5 space-y-2.5 max-h-80 overflow-y-auto">
+              <div className="p-2.5 space-y-2.5 max-h-72 overflow-y-auto">
                 {/* Selected user info badges */}
                 <div className="flex items-center flex-wrap gap-1.5">
                   <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
@@ -920,7 +915,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                 </div>
 
                 {/* Preset RP Actions */}
-                {selectedMember.id !== currentUserId && (
+                {selectedMember.id !== currentUserId ? (
                   <div className="space-y-1.5">
                     <div className="text-[10px] uppercase tracking-wider font-semibold text-neutral-500">
                       Быстрые действия
@@ -938,76 +933,11 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                       ))}
                     </div>
                   </div>
-                )}
+                ) : null}
 
-                {/* Prefix Assignment */}
-                {onSetUserPrefix && (
-                  <div className="pt-2 border-t border-neutral-800 space-y-1.5">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[10px] uppercase tracking-wider font-semibold text-neutral-500 flex items-center gap-1">
-                        <Tag className="w-3 h-3 text-fuchsia-400" />
-                        Префикс
-                      </span>
-                      {prefixSavedFlash && (
-                        <span className="text-[10px] text-emerald-400 font-medium">
-                          Сохранено
-                        </span>
-                      )}
-                    </div>
-                    <div className="flex items-center gap-1">
-                      <input
-                        type="text"
-                        maxLength={18}
-                        value={memberPrefixInput}
-                        onChange={(e) => setMemberPrefixInput(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') {
-                            e.preventDefault();
-                            handleSaveMemberPrefix(selectedMember.id, memberPrefixInput);
-                          }
-                        }}
-                        placeholder="До 18 симв..."
-                        className="flex-1 min-w-0 bg-neutral-950 border border-neutral-700 focus:border-fuchsia-500 text-white placeholder-neutral-500 text-xs rounded-lg px-2 py-1 outline-none"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => handleSaveMemberPrefix(selectedMember.id, memberPrefixInput)}
-                        className="p-1.5 rounded-lg bg-fuchsia-600 hover:bg-fuchsia-500 text-white cursor-pointer shrink-0"
-                        title="Сохранить префикс"
-                      >
-                        <Check className="w-3.5 h-3.5" />
-                      </button>
-                      {selectedMember.prefix && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setMemberPrefixInput('');
-                            handleSaveMemberPrefix(selectedMember.id, '');
-                          }}
-                          className="p-1.5 rounded-lg bg-neutral-800 hover:bg-rose-950/70 text-rose-400 border border-neutral-700 cursor-pointer shrink-0"
-                          title="Убрать префикс"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                    </div>
-                    <div className="flex flex-wrap gap-1">
-                      {PRESET_PREFIXES.map((preset) => (
-                        <button
-                          key={preset}
-                          type="button"
-                          onClick={() => {
-                            setMemberPrefixInput(preset);
-                            handleSaveMemberPrefix(selectedMember.id, preset);
-                          }}
-                          className="px-1.5 py-0.5 rounded-md bg-neutral-800/90 hover:bg-fuchsia-500/20 border border-neutral-700 hover:border-fuchsia-400/40 text-[10px] text-neutral-300 cursor-pointer"
-                        >
-                          {preset}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
+                <div className="pt-1.5 border-t border-neutral-800 text-[10px] text-neutral-500">
+                  Изменить префикс можно во вкладке «Люди».
+                </div>
               </div>
             )}
           </div>
@@ -1032,6 +962,35 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
             const nextMsg = idx < messages.length - 1 ? messages[idx + 1] : null;
 
             if (msg.type === 'system') {
+              if (msg.cinema3dInvite) {
+                const inv = msg.cinema3dInvite;
+                const isStillActive = active3DRoomType === inv.roomType;
+                return (
+                  <div key={msg.id} className="flex justify-center my-2.5">
+                    <div className="w-full max-w-[320px] rounded-2xl p-3 bg-gradient-to-br from-fuchsia-950/70 via-slate-900/95 to-indigo-950/70 border border-fuchsia-400/40 shadow-lg text-center">
+                      <div className="text-2xl mb-1">{inv.roomEmoji}</div>
+                      <div className="text-xs font-bold text-white">{inv.roomName}</div>
+                      <div className="text-[11px] text-neutral-300 mt-0.5">
+                        {inv.createdByNickname} приглашает в 3D • {inv.theme === 'newyear' ? '🎄 Новогодняя' : inv.theme === 'space' ? '🌌 Космос' : '🌙 Ночь'} • макс. {inv.maxSeats}
+                      </div>
+                      {onJoin3DRoom && (
+                        <button
+                          type="button"
+                          onClick={onJoin3DRoom}
+                          disabled={!isStillActive}
+                          className={`mt-2.5 w-full py-1.5 px-3 rounded-xl text-xs font-bold transition ${
+                            isStillActive
+                              ? 'bg-fuchsia-600 hover:bg-fuchsia-500 text-white cursor-pointer shadow'
+                              : 'bg-neutral-800 text-neutral-400 cursor-not-allowed'
+                          }`}
+                        >
+                          {isStillActive ? 'Зайти в 3D-комнату' : 'Комната закрыта'}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              }
               const isMultiline = msg.text.includes('\n');
               return (
                 <div key={msg.id} className={isMultiline ? 'flex justify-center my-2' : 'text-center my-2'}>
@@ -1744,6 +1703,16 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
           );
         })()}
 
+        {inlineMediaTrayEnabled && showInlineMediaTray && (
+          <InlineMediaTray
+            disabled={isUploadingMedia || Boolean(editingMessage)}
+            maxFileBytes={MAX_CHAT_MEDIA_BYTES}
+            onSelectFile={(file) => handleSelectMediaFile(file)}
+            onOpenSystemPicker={() => mediaInputRef.current?.click()}
+            onClose={() => setShowInlineMediaTray(false)}
+          />
+        )}
+
         <input
           ref={mediaInputRef}
           type="file"
@@ -1762,13 +1731,25 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
           <button
             type="button"
             disabled={isUploadingMedia || Boolean(editingMessage)}
-            onClick={() => mediaInputRef.current?.click()}
+            onClick={(e) => {
+              if (inlineMediaTrayEnabled) {
+                e.stopPropagation();
+                setShowStickerPicker(false);
+                setShowInlineMediaTray((prev) => !prev);
+              } else {
+                mediaInputRef.current?.click();
+              }
+            }}
             className={`p-2 rounded-xl transition cursor-pointer shrink-0 disabled:opacity-35 ${
-              pendingFile
+              pendingFile || (inlineMediaTrayEnabled && showInlineMediaTray)
                 ? 'text-rose-400 hover:bg-neutral-800/70'
                 : 'text-neutral-400 hover:text-white hover:bg-neutral-800/70'
             }`}
-            title="Прикрепить медиа (фото, GIF, видео, аудио до 10 МБ)"
+            title={
+              inlineMediaTrayEnabled
+                ? 'Открыть встроенную ленту фото и видео'
+                : 'Прикрепить медиа (фото, GIF, видео, аудио до 10 МБ)'
+            }
           >
             <Paperclip className="w-5 h-5" />
           </button>

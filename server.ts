@@ -36,6 +36,23 @@ import {
   type StickerItem,
   type StickerPack,
 } from './src/utils/stickerPackData.ts';
+import {
+  CINEMA_3D_ALLOWED_POSES,
+  CINEMA_3D_ALLOWED_ROOM_TYPES,
+  CINEMA_3D_POSES,
+  CINEMA_3D_THEME_LABELS,
+  CINEMA_3D_ACTIONS,
+  getCinema3DMaxSeats,
+  getCinema3DRoomMeta,
+  isSameRowNeighbor,
+  sanitizeCinema3DAvatar,
+  sanitizeCinema3DTheme,
+  type Cinema3DActionId,
+  type Cinema3DParticipant,
+  type Cinema3DPoseId,
+  type Cinema3DRoomSession,
+  type Cinema3DRoomType,
+} from './src/types/cinema3d.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -347,6 +364,8 @@ interface ServerRoomState extends RoomState {
   chatMediaFiles: ChatMediaEntry[];
   chatMediaTotalBytes: number;
   lastActivityAt: number;
+  cinema3dRoom: Cinema3DRoomSession | null;
+  cinema3dParticipants: Record<string, Cinema3DParticipant>;
 }
 
 function toPublicRoomState(room: ServerRoomState): RoomState {
@@ -360,6 +379,7 @@ function toPublicRoomState(room: ServerRoomState): RoomState {
     activeUpload: room.activeUpload ?? null,
     readyCheck: room.readyCheck ?? null,
     pinnedMessage: room.pinnedMessage ?? null,
+    cinema3dRoom: room.cinema3dRoom ?? null,
   };
 }
 
@@ -1157,6 +1177,8 @@ app.post('/api/rooms/create', (req, res) => {
     chatMediaFiles: [],
     chatMediaTotalBytes: 0,
     lastActivityAt: Date.now(),
+    cinema3dRoom: null,
+    cinema3dParticipants: {},
   };
 
   // Auto-purge if creator never connects via WebSocket within 5 minutes
@@ -2787,6 +2809,162 @@ app.get('/api/rutube/search', async (req, res) => {
 });
 
 // -----------------------------------------------------------------------------
+// Auto-Update Version Manifest (reads local version.json + optional GitHub Release)
+// -----------------------------------------------------------------------------
+const UPDATE_CACHE_TTL_MS = 5 * 60 * 1000;
+const ALLOWED_UPDATE_HOSTS = new Set<string>([
+  'github.com',
+  'raw.githubusercontent.com',
+  'objects.githubusercontent.com',
+  'release-assets.githubusercontent.com',
+]);
+
+interface ServerVersionManifest {
+  version: string;
+  versionCode: number;
+  minSupportedVersion: string;
+  channel: string;
+  notes: string;
+  updatedAt: string;
+  webBundleUrl?: string;
+  webBundleSha256?: string;
+  apkVersionCode?: number;
+  apkUrl?: string;
+  apkSha256?: string;
+  source: 'local' | 'github' | 'manifest';
+}
+
+let cachedVersionManifest: { data: ServerVersionManifest; expiresAt: number } | null = null;
+
+function sanitizeUpdateUrl(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  try {
+    const parsed = new URL(raw.trim());
+    if (parsed.protocol !== 'https:') return undefined;
+    const host = parsed.hostname.toLowerCase();
+    if (!ALLOWED_UPDATE_HOSTS.has(host)) return undefined;
+    return parsed.toString();
+  } catch {
+    return undefined;
+  }
+}
+
+function sanitizeSha256(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const clean = raw.trim().toLowerCase();
+  return /^[a-f0-9]{64}$/.test(clean) ? clean : undefined;
+}
+
+function readLocalVersionManifest(): ServerVersionManifest {
+  try {
+    const raw = fs.readFileSync(path.join(process.cwd(), 'version.json'), 'utf8');
+    const obj = JSON.parse(raw) as Record<string, unknown>;
+    return {
+      version: typeof obj.version === 'string' && obj.version.trim() ? obj.version.trim() : '1.0.0',
+      versionCode: Number.isFinite(Number(obj.versionCode)) ? Number(obj.versionCode) : 1,
+      minSupportedVersion:
+        typeof obj.minSupportedVersion === 'string' && obj.minSupportedVersion.trim()
+          ? obj.minSupportedVersion.trim()
+          : '1.0.0',
+      channel: typeof obj.channel === 'string' && obj.channel.trim() ? obj.channel.trim() : 'Release',
+      notes: typeof obj.notes === 'string' ? obj.notes.trim().slice(0, 400) : '',
+      updatedAt: typeof obj.updatedAt === 'string' ? obj.updatedAt.trim() : '',
+      source: 'local',
+    };
+  } catch {
+    return {
+      version: '1.0.0',
+      versionCode: 1,
+      minSupportedVersion: '1.0.0',
+      channel: 'Release',
+      notes: '',
+      updatedAt: '',
+      source: 'local',
+    };
+  }
+}
+
+async function resolveLatestVersionManifest(): Promise<ServerVersionManifest> {
+  const now = Date.now();
+  if (cachedVersionManifest && cachedVersionManifest.expiresAt > now) {
+    return cachedVersionManifest.data;
+  }
+
+  const localManifest = readLocalVersionManifest();
+  const repoEnv = (process.env.GITHUB_REPO || '').trim();
+  const explicitManifestUrl = sanitizeUpdateUrl(process.env.UPDATE_MANIFEST_URL || '');
+  const isValidRepo = /^[a-zA-Z0-9._-]+\/[a-zA-Z0-9._-]+$/.test(repoEnv);
+
+  const remoteUrl =
+    explicitManifestUrl ||
+    (isValidRepo
+      ? `https://github.com/${repoEnv}/releases/download/ota-latest/update-manifest.json`
+      : '');
+
+  let result: ServerVersionManifest = localManifest;
+
+  if (remoteUrl) {
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 4000);
+      const response = await fetch(remoteUrl, {
+        signal: controller.signal,
+        headers: { Accept: 'application/json', 'User-Agent': 'SyncWatch-Server/1.0' },
+      });
+      clearTimeout(timeout);
+
+      if (response.ok) {
+        const ct = response.headers.get('content-type') || '';
+        const text = await response.text();
+        if (text.length <= 16384 && (ct.includes('json') || text.trim().startsWith('{'))) {
+          const obj = JSON.parse(text) as Record<string, unknown>;
+          if (typeof obj.version === 'string' && obj.version.trim()) {
+            result = {
+              version: obj.version.trim().slice(0, 32),
+              versionCode: Number.isFinite(Number(obj.versionCode))
+                ? Number(obj.versionCode)
+                : localManifest.versionCode,
+              minSupportedVersion:
+                typeof obj.minSupportedVersion === 'string'
+                  ? obj.minSupportedVersion.trim().slice(0, 32)
+                  : localManifest.minSupportedVersion,
+              channel:
+                typeof obj.channel === 'string'
+                  ? obj.channel.trim().slice(0, 24)
+                  : localManifest.channel,
+              notes: typeof obj.notes === 'string' ? obj.notes.trim().slice(0, 400) : '',
+              updatedAt: typeof obj.updatedAt === 'string' ? obj.updatedAt.trim().slice(0, 32) : '',
+              webBundleUrl: sanitizeUpdateUrl(obj.webBundleUrl),
+              webBundleSha256: sanitizeSha256(obj.webBundleSha256),
+              apkVersionCode: Number.isFinite(Number(obj.apkVersionCode))
+                ? Number(obj.apkVersionCode)
+                : undefined,
+              apkUrl: sanitizeUpdateUrl(obj.apkUrl),
+              apkSha256: sanitizeSha256(obj.apkSha256),
+              source: explicitManifestUrl ? 'manifest' : 'github',
+            };
+          }
+        }
+      }
+    } catch {
+      // Fallback cleanly to local version.json if GitHub is temporarily unreachable
+    }
+  }
+
+  cachedVersionManifest = {
+    data: result,
+    expiresAt: now + UPDATE_CACHE_TTL_MS,
+  };
+  return result;
+}
+
+app.get('/api/version', async (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+  const manifest = await resolveLatestVersionManifest();
+  res.json(manifest);
+});
+
+// -----------------------------------------------------------------------------
 // Health & Detailed Host Server Traffic Telemetry
 // -----------------------------------------------------------------------------
 app.get('/api/health', (_req, res) => {
@@ -2900,6 +3078,10 @@ io.on('connection', (socket) => {
 
     const user = room.users[socket.id];
     delete room.users[socket.id];
+    if (room.cinema3dParticipants && room.cinema3dParticipants[socket.id]) {
+      delete room.cinema3dParticipants[socket.id];
+      io.to(leavingRoomId).emit('cinema3d:participant_left', { userId: socket.id });
+    }
     const remainingUsers = Object.values(room.users);
 
     if (room.readyCheck && remainingUsers.length > 0) {
@@ -3179,6 +3361,10 @@ io.on('connection', (socket) => {
       users: Array.from(onlineAppUsers.values()),
       selfLanGroupHash: lanGroupHash,
       globalChatHistory: [],
+    });
+
+    void resolveLatestVersionManifest().then((manifest) => {
+      socket.emit('app:version', manifest);
     });
 
     broadcastAppUsers();
@@ -3809,6 +3995,8 @@ io.on('connection', (socket) => {
         chatMediaFiles: [],
         chatMediaTotalBytes: 0,
         lastActivityAt: Date.now(),
+        cinema3dRoom: null,
+        cinema3dParticipants: {},
       };
       rooms.set(cleanRoomId, room);
       getRoomStorageDir(cleanRoomId);
@@ -4762,6 +4950,399 @@ io.on('connection', (socket) => {
       emoji: cleanEmoji,
       nickname: user.nickname,
       xPercent: 72 + Math.random() * 20,
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // 3D Cinema Room (seats, avatars, throttled head look, validated actions)
+  // ---------------------------------------------------------------------------
+  const CINEMA_3D_ALLOWED_ACTIONS = new Set<Cinema3DActionId>(
+    CINEMA_3D_ACTIONS.map((a) => a.id)
+  );
+  const CINEMA_3D_PAIR_POSES = new Set<Cinema3DPoseId>(
+    CINEMA_3D_POSES.filter((p) => p.mode === 'pair').map((p) => p.id)
+  );
+  let lastHeadLookEmitAt = 0;
+  let lastCinemaActionAt = 0;
+
+  const findFreeSeatForRoom = (
+    roomType: Cinema3DRoomType,
+    participants: Record<string, Cinema3DParticipant>
+  ): number | null => {
+    const maxSeats = getCinema3DMaxSeats(roomType);
+    const taken = new Set<number>(Object.values(participants).map((p) => p.seatIndex));
+    if (taken.size >= maxSeats) return null;
+
+    let preferredOrder: number[];
+    if (roomType === 'cabin') {
+      preferredOrder = [0, 1];
+    } else if (roomType === 'rooftop') {
+      preferredOrder = [2, 3, 1, 4, 0, 5, 8, 9, 7, 10, 6, 11];
+    } else if (roomType === 'campfire') {
+      preferredOrder = [3, 4, 2, 5, 1, 6, 0, 7];
+    } else {
+      preferredOrder = [24, 25, 23, 26, 22, 27, 14, 15, 34, 35, 13, 16, 33, 36, 21, 28];
+    }
+    for (const idx of preferredOrder) {
+      if (idx >= 0 && idx < maxSeats && !taken.has(idx)) return idx;
+    }
+    for (let i = 0; i < maxSeats; i++) {
+      if (!taken.has(i)) return i;
+    }
+    return null;
+  };
+
+  socket.on('cinema3d:create_room', ({ roomType, theme }) => {
+    if (!currentRoomId) return;
+    const room = rooms.get(currentRoomId);
+    if (!room || !room.users[socket.id]) return;
+    if (room.hostId !== socket.id) {
+      socket.emit('error:notification', { message: 'Только хост может создать 3D-комнату.' });
+      return;
+    }
+    if (!CINEMA_3D_ALLOWED_ROOM_TYPES.has(roomType)) return;
+
+    const cleanTheme = sanitizeCinema3DTheme(roomType, theme);
+    const hostUser = room.users[socket.id];
+    const meta = getCinema3DRoomMeta(roomType);
+    const session: Cinema3DRoomSession = {
+      roomType,
+      theme: cleanTheme,
+      createdBy: socket.id,
+      createdByNickname: hostUser.nickname,
+      createdAt: Date.now(),
+    };
+    room.cinema3dRoom = session;
+    room.cinema3dParticipants = {};
+
+    io.to(currentRoomId).emit('cinema3d:room_updated', {
+      room: session,
+      participants: room.cinema3dParticipants,
+    });
+
+    const themeInfo = CINEMA_3D_THEME_LABELS[cleanTheme];
+    const inviteMsg: ChatMessage = {
+      id: uuidv4(),
+      userId: 'system',
+      nickname: 'Система',
+      text: `${meta.emoji} ${hostUser.nickname} создал(а) 3D-комнату «${meta.name}» (${themeInfo.emoji} ${themeInfo.label})`,
+      timestamp: Date.now(),
+      type: 'system',
+      cinema3dInvite: {
+        roomType,
+        roomName: meta.name,
+        roomEmoji: meta.emoji,
+        theme: cleanTheme,
+        maxSeats: meta.maxSeats,
+        createdByNickname: hostUser.nickname,
+      },
+    };
+    io.to(currentRoomId).emit('chat:message', inviteMsg);
+  });
+
+  socket.on('cinema3d:close_room', () => {
+    if (!currentRoomId) return;
+    const room = rooms.get(currentRoomId);
+    if (!room || !room.users[socket.id]) return;
+    if (room.hostId !== socket.id) {
+      socket.emit('error:notification', { message: 'Только хост может закрыть 3D-комнату.' });
+      return;
+    }
+    if (!room.cinema3dRoom) return;
+
+    const oldMeta = getCinema3DRoomMeta(room.cinema3dRoom.roomType);
+    room.cinema3dRoom = null;
+    room.cinema3dParticipants = {};
+    io.to(currentRoomId).emit('cinema3d:room_updated', {
+      room: null,
+      participants: {},
+    });
+    io.to(currentRoomId).emit('chat:message', {
+      id: uuidv4(),
+      userId: 'system',
+      nickname: 'Система',
+      text: `Хост закрыл 3D-комнату «${oldMeta.name}».`,
+      timestamp: Date.now(),
+      type: 'system',
+    });
+  });
+
+  socket.on('cinema3d:set_theme', ({ theme }) => {
+    if (!currentRoomId) return;
+    const room = rooms.get(currentRoomId);
+    if (!room || !room.users[socket.id] || !room.cinema3dRoom) return;
+    if (room.hostId !== socket.id) {
+      socket.emit('error:notification', { message: 'Только хост может менять тему 3D-комнаты.' });
+      return;
+    }
+    const cleanTheme = sanitizeCinema3DTheme(room.cinema3dRoom.roomType, theme);
+    room.cinema3dRoom = { ...room.cinema3dRoom, theme: cleanTheme };
+    io.to(currentRoomId).emit('cinema3d:room_updated', {
+      room: room.cinema3dRoom,
+      participants: room.cinema3dParticipants,
+    });
+  });
+
+  socket.on('cinema3d:join', (payload) => {
+    if (!currentRoomId) return;
+    const room = rooms.get(currentRoomId);
+    if (!room || !room.users[socket.id]) return;
+    if (!room.cinema3dParticipants) room.cinema3dParticipants = {};
+
+    if (!room.cinema3dRoom) {
+      socket.emit('cinema3d:state', { room: null, participants: {} });
+      return;
+    }
+
+    const roomType = room.cinema3dRoom.roomType;
+    const existing = room.cinema3dParticipants[socket.id];
+    const cleanAvatar = sanitizeCinema3DAvatar(payload?.avatar || existing?.avatar);
+
+    if (!existing) {
+      const freeSeat = findFreeSeatForRoom(roomType, room.cinema3dParticipants);
+      if (freeSeat === null) {
+        const maxSeats = getCinema3DMaxSeats(roomType);
+        socket.emit('cinema3d:room_full', { roomType, maxSeats });
+        socket.emit('error:notification', {
+          message: `3D-комната заполнена (макс. ${maxSeats} места).`,
+        });
+        socket.emit('cinema3d:state', {
+          room: room.cinema3dRoom,
+          participants: room.cinema3dParticipants,
+        });
+        return;
+      }
+      const participant: Cinema3DParticipant = {
+        userId: socket.id,
+        seatIndex: freeSeat,
+        avatar: cleanAvatar,
+        headYaw: 0,
+        headPitch: 0,
+        pose: roomType === 'cabin' ? 'sit_chill' : undefined,
+      };
+      room.cinema3dParticipants[socket.id] = participant;
+      socket.emit('cinema3d:state', {
+        room: room.cinema3dRoom,
+        participants: room.cinema3dParticipants,
+      });
+      socket.to(currentRoomId).emit('cinema3d:participant_updated', {
+        userId: socket.id,
+        participant,
+      });
+    } else {
+      const participant: Cinema3DParticipant = { ...existing, avatar: cleanAvatar };
+      room.cinema3dParticipants[socket.id] = participant;
+      socket.emit('cinema3d:state', {
+        room: room.cinema3dRoom,
+        participants: room.cinema3dParticipants,
+      });
+      socket.to(currentRoomId).emit('cinema3d:participant_updated', {
+        userId: socket.id,
+        participant,
+      });
+    }
+  });
+
+  socket.on('cinema3d:leave', () => {
+    if (!currentRoomId) return;
+    const room = rooms.get(currentRoomId);
+    if (!room?.cinema3dParticipants?.[socket.id]) return;
+    delete room.cinema3dParticipants[socket.id];
+    io.to(currentRoomId).emit('cinema3d:participant_left', { userId: socket.id });
+    // If remaining cabin occupant had a paired pose, gracefully reset them to solo lounge pose
+    if (room.cinema3dRoom?.roomType === 'cabin') {
+      const remaining = Object.values(room.cinema3dParticipants);
+      if (remaining.length === 1 && remaining[0].pose && CINEMA_3D_PAIR_POSES.has(remaining[0].pose)) {
+        remaining[0].pose = 'sit_chill';
+        io.to(currentRoomId).emit('cinema3d:participant_updated', {
+          userId: remaining[0].userId,
+          participant: remaining[0],
+        });
+      }
+    }
+  });
+
+  socket.on('cinema3d:select_seat', ({ seatIndex }) => {
+    if (!currentRoomId) return;
+    const room = rooms.get(currentRoomId);
+    if (!room || !room.users[socket.id] || !room.cinema3dRoom) return;
+    if (!room.cinema3dParticipants) room.cinema3dParticipants = {};
+
+    const maxSeats = getCinema3DMaxSeats(room.cinema3dRoom.roomType);
+    const idx = Math.floor(Number(seatIndex));
+    if (!Number.isFinite(idx) || idx < 0 || idx >= maxSeats) return;
+
+    const occupiedByOther = Object.values(room.cinema3dParticipants).some(
+      (p) => p.userId !== socket.id && p.seatIndex === idx
+    );
+    if (occupiedByOther) {
+      socket.emit('error:notification', { message: 'Это место уже занято.' });
+      socket.emit('cinema3d:state', {
+        room: room.cinema3dRoom,
+        participants: room.cinema3dParticipants,
+      });
+      return;
+    }
+
+    let self = room.cinema3dParticipants[socket.id];
+    if (!self) {
+      if (Object.keys(room.cinema3dParticipants).length >= maxSeats) {
+        socket.emit('cinema3d:room_full', { roomType: room.cinema3dRoom.roomType, maxSeats });
+        return;
+      }
+      self = {
+        userId: socket.id,
+        seatIndex: idx,
+        avatar: sanitizeCinema3DAvatar(null),
+        headYaw: 0,
+        headPitch: 0,
+        pose: room.cinema3dRoom.roomType === 'cabin' ? 'sit_chill' : undefined,
+      };
+      room.cinema3dParticipants[socket.id] = self;
+    } else {
+      self.seatIndex = idx;
+    }
+
+    io.to(currentRoomId).emit('cinema3d:participant_updated', {
+      userId: socket.id,
+      participant: self,
+    });
+  });
+
+  socket.on('cinema3d:set_pose', ({ pose }) => {
+    if (!currentRoomId) return;
+    const room = rooms.get(currentRoomId);
+    if (!room || !room.users[socket.id] || !room.cinema3dRoom) return;
+    if (room.cinema3dRoom.roomType !== 'cabin') return;
+    if (!CINEMA_3D_ALLOWED_POSES.has(pose)) return;
+
+    const self = room.cinema3dParticipants?.[socket.id];
+    if (!self) return;
+
+    const isPair = CINEMA_3D_PAIR_POSES.has(pose);
+    const others = Object.values(room.cinema3dParticipants).filter((p) => p.userId !== socket.id);
+
+    if (isPair) {
+      if (others.length === 0) {
+        socket.emit('error:notification', {
+          message: 'Для парной позы нужно, чтобы второй участник зашёл в домик.',
+        });
+        return;
+      }
+      self.pose = pose;
+      const partner = others[0];
+      partner.pose = pose;
+      io.to(currentRoomId).emit('cinema3d:participant_updated', {
+        userId: self.userId,
+        participant: self,
+      });
+      io.to(currentRoomId).emit('cinema3d:participant_updated', {
+        userId: partner.userId,
+        participant: partner,
+      });
+    } else {
+      self.pose = pose;
+      io.to(currentRoomId).emit('cinema3d:participant_updated', {
+        userId: self.userId,
+        participant: self,
+      });
+      // If partner was in a paired pose, switch them back to solo relaxed lounge pose
+      for (const other of others) {
+        if (other.pose && CINEMA_3D_PAIR_POSES.has(other.pose)) {
+          other.pose = 'sit_chill';
+          io.to(currentRoomId).emit('cinema3d:participant_updated', {
+            userId: other.userId,
+            participant: other,
+          });
+        }
+      }
+    }
+  });
+
+  socket.on('cinema3d:update_avatar', ({ avatar }) => {
+    if (!currentRoomId) return;
+    const room = rooms.get(currentRoomId);
+    if (!room || !room.users[socket.id] || !room.cinema3dRoom) return;
+    if (!room.cinema3dParticipants) room.cinema3dParticipants = {};
+
+    const cleanAvatar = sanitizeCinema3DAvatar(avatar);
+    let self = room.cinema3dParticipants[socket.id];
+    if (!self) {
+      const freeSeat = findFreeSeatForRoom(room.cinema3dRoom.roomType, room.cinema3dParticipants);
+      if (freeSeat === null) return;
+      self = {
+        userId: socket.id,
+        seatIndex: freeSeat,
+        avatar: cleanAvatar,
+        headYaw: 0,
+        headPitch: 0,
+        pose: room.cinema3dRoom.roomType === 'cabin' ? 'sit_chill' : undefined,
+      };
+      room.cinema3dParticipants[socket.id] = self;
+    } else {
+      self.avatar = cleanAvatar;
+    }
+
+    io.to(currentRoomId).emit('cinema3d:participant_updated', {
+      userId: socket.id,
+      participant: self,
+    });
+  });
+
+  socket.on('cinema3d:head_look', ({ yaw, pitch }) => {
+    if (!currentRoomId) return;
+    const now = Date.now();
+    if (now - lastHeadLookEmitAt < 90) return; // <= ~11 Hz rate limit
+    lastHeadLookEmitAt = now;
+
+    const room = rooms.get(currentRoomId);
+    const self = room?.cinema3dParticipants?.[socket.id];
+    if (!self) return;
+
+    const safeYaw = Math.max(-1.45, Math.min(1.45, Number(yaw) || 0));
+    const safePitch = Math.max(-0.85, Math.min(0.85, Number(pitch) || 0));
+    self.headYaw = safeYaw;
+    self.headPitch = safePitch;
+
+    socket.to(currentRoomId).emit('cinema3d:head_look', {
+      userId: socket.id,
+      yaw: safeYaw,
+      pitch: safePitch,
+    });
+  });
+
+  socket.on('cinema3d:action', ({ action, targetUserId }) => {
+    if (!currentRoomId) return;
+    const now = Date.now();
+    if (now - lastCinemaActionAt < 450) return;
+    if (!CINEMA_3D_ALLOWED_ACTIONS.has(action)) return;
+
+    const room = rooms.get(currentRoomId);
+    if (!room || !room.users[socket.id] || !room.cinema3dParticipants || !room.cinema3dRoom) return;
+    const fromP = room.cinema3dParticipants[socket.id];
+    if (!fromP) return;
+
+    lastCinemaActionAt = now;
+    const targetP =
+      targetUserId && targetUserId !== socket.id
+        ? room.cinema3dParticipants[targetUserId]
+        : undefined;
+    const fromUser = room.users[socket.id];
+    const targetUser = targetP ? room.users[targetP.userId] : undefined;
+
+    const isNeighbor = targetP
+      ? isSameRowNeighbor(fromP.seatIndex, targetP.seatIndex, room.cinema3dRoom.roomType)
+      : false;
+
+    io.to(currentRoomId).emit('cinema3d:action_event', {
+      id: uuidv4(),
+      fromUserId: socket.id,
+      fromNickname: fromUser.nickname,
+      targetUserId: targetP?.userId,
+      targetNickname: targetUser?.nickname,
+      action,
+      isNeighbor,
+      timestamp: now,
     });
   });
 

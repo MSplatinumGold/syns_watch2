@@ -26,6 +26,24 @@ import { useP2PFileSwarm } from './hooks/useP2PFileSwarm.ts';
 import { useGlobalP2PShare } from './hooks/useGlobalP2PShare.ts';
 import { Navbar } from './components/Navbar.tsx';
 import { VideoPlayer } from './components/VideoPlayer.tsx';
+import {
+  detectCinema3DActionFromText,
+  getCinema3DRoomMeta,
+  isSameRowNeighbor,
+  type Cinema3DActionEvent,
+  type Cinema3DActionId,
+  type Cinema3DAvatarConfig,
+  type Cinema3DParticipant,
+  type Cinema3DPoseId,
+  type Cinema3DRoomSession,
+  type Cinema3DRoomType,
+  type Cinema3DTheme,
+} from './types/cinema3d.ts';
+import { loadCinema3DAvatar } from './utils/cinema3dStore.ts';
+
+const LazyCinema3DRoom = React.lazy(() =>
+  import('./components/Cinema3DRoom.tsx').then((m) => ({ default: m.Cinema3DRoom }))
+);
 import { ChatPanel } from './components/ChatPanel.tsx';
 import { PlaylistPanel } from './components/PlaylistPanel.tsx';
 import { ParticipantsPanel } from './components/ParticipantsPanel.tsx';
@@ -83,6 +101,7 @@ import {
   UserCheck,
   Loader2,
   Server,
+  Box,
 } from 'lucide-react';
 
 const EMPTY_USERS: Record<string, User> = {};
@@ -148,8 +167,8 @@ export default function App() {
   const pendingLanVideoJoinRef = useRef(false);
   const pendingDeepLinkRef = useRef<{ kind: InviteTargetKind; code: string } | null>(null);
 
-  // Active tab on mobile/desktop right sidebar (inside Video Watch room)
-  const [activeTab, setActiveTab] = useState<'chat' | 'playlist' | 'participants'>('chat');
+  // Active tab on mobile/desktop right sidebar (inside Video Watch room) + full-screen 3D tab
+  const [activeTab, setActiveTab] = useState<'chat' | 'playlist' | 'participants' | 'cinema3d'>('chat');
   const [unreadChatCount, setUnreadChatCount] = useState(0);
 
   // Room state
@@ -160,6 +179,24 @@ export default function App() {
   const [typingUsers, setTypingUsers] = useState<Record<string, string>>({});
   const [bufferingUsers, setBufferingUsers] = useState<string[]>([]);
   const [roomUploadProgress, setRoomUploadProgress] = useState<RoomUploadProgress | null>(null);
+  // Multi-room 3D Cinema system (created by host, lazy-loaded Three.js, local video files only)
+  const is3DCinemaOpen = activeTab === 'cinema3d' && activeAppTab === 'video' && Boolean(roomId);
+  const is3DCinemaOpenRef = useRef(false);
+  is3DCinemaOpenRef.current = is3DCinemaOpen;
+  const [cinema3dRoom, setCinema3dRoom] = useState<Cinema3DRoomSession | null>(null);
+  const cinema3dRoomRef = useRef<Cinema3DRoomSession | null>(null);
+  cinema3dRoomRef.current = cinema3dRoom;
+  const [cinema3dRoomFull, setCinema3dRoomFull] = useState<{
+    roomName: string;
+    maxSeats: number;
+  } | null>(null);
+  const cinema3dRoomFullRef = useRef<{ roomName: string; maxSeats: number } | null>(null);
+  cinema3dRoomFullRef.current = cinema3dRoomFull;
+  const [cinema3dParticipants, setCinema3dParticipants] = useState<Record<string, Cinema3DParticipant>>({});
+  const cinema3dParticipantsRef = useRef<Record<string, Cinema3DParticipant>>({});
+  cinema3dParticipantsRef.current = cinema3dParticipants;
+  const [latestCinema3DAction, setLatestCinema3DAction] = useState<Cinema3DActionEvent | null>(null);
+  const [videoElement, setVideoElement] = useState<HTMLVideoElement | null>(null);
   const [localTrackUrls, setLocalTrackUrls] = useState<Record<string, string>>({});
   const [localTrackMismatches, setLocalTrackMismatches] = useState<Record<string, string>>({});
   const [localLibrary, setLocalLibrary] = useState<LocalLibraryFile[]>([]);
@@ -189,6 +226,13 @@ export default function App() {
   const [showQuickEmojis, setShowQuickEmojis] = useState<boolean>(() => {
     try {
       return localStorage.getItem('watchparty_show_quick_emojis') === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [inlineMediaTrayEnabled, setInlineMediaTrayEnabled] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('watchparty_inline_media_tray') === 'true';
     } catch {
       return false;
     }
@@ -375,6 +419,13 @@ export default function App() {
       localStorage.setItem('watchparty_show_quick_emojis', String(showQuickEmojis));
     } catch {}
   }, [showQuickEmojis]);
+
+  // Persist inline media tray mode preference (disabled by default)
+  useEffect(() => {
+    try {
+      localStorage.setItem('watchparty_inline_media_tray', String(inlineMediaTrayEnabled));
+    } catch {}
+  }, [inlineMediaTrayEnabled]);
 
   // Persist video drawing brush color
   useEffect(() => {
@@ -1077,6 +1128,8 @@ export default function App() {
         setRoomId(state.roomId);
       }
       setRoomState(state);
+      setCinema3dRoom(state.cinema3dRoom ?? null);
+      setCinema3dRoomFull(null);
       setRoomUploadProgress(state.activeUpload || null);
       if (state.playbackState.isSystemPausedForBuffering) {
         const waiting = Object.values(state.users)
@@ -1395,6 +1448,53 @@ export default function App() {
         }
         return currentTab;
       });
+    });
+
+    // 3D Cinema Room state & real-time events
+    socket.on('cinema3d:room_updated', ({ room, participants }) => {
+      setCinema3dRoom(room ?? null);
+      setCinema3dParticipants(participants || {});
+      setCinema3dRoomFull(null);
+      if (!room) setLatestCinema3DAction(null);
+    });
+
+    socket.on('cinema3d:state', ({ room, participants }) => {
+      setCinema3dRoom(room ?? null);
+      setCinema3dParticipants(participants || {});
+      if (!room) setCinema3dRoomFull(null);
+    });
+
+    socket.on('cinema3d:room_full', ({ roomType, maxSeats }) => {
+      const meta = getCinema3DRoomMeta(roomType);
+      setCinema3dRoomFull({ roomName: meta.name, maxSeats });
+    });
+
+    socket.on('cinema3d:participant_updated', ({ userId, participant }) => {
+      setCinema3dParticipants((prev) => ({ ...prev, [userId]: participant }));
+    });
+
+    socket.on('cinema3d:participant_left', ({ userId }) => {
+      setCinema3dParticipants((prev) => {
+        if (!prev[userId]) return prev;
+        const next = { ...prev };
+        delete next[userId];
+        return next;
+      });
+    });
+
+    socket.on('cinema3d:head_look', ({ userId, yaw, pitch }) => {
+      setCinema3dParticipants((prev) => {
+        const cur = prev[userId];
+        if (!cur) return prev;
+        return {
+          ...prev,
+          [userId]: { ...cur, headYaw: yaw, headPitch: pitch },
+        };
+      });
+    });
+
+    socket.on('cinema3d:action_event', (event) => {
+      setLatestCinema3DAction(event);
     });
 
     // Chat message edited by author
@@ -1865,6 +1965,11 @@ export default function App() {
     setDanmakuItems([]);
     setFloatingEmojis([]);
     setRoomUploadProgress(null);
+    setActiveTab('chat');
+    setCinema3dRoom(null);
+    setCinema3dRoomFull(null);
+    setCinema3dParticipants({});
+    setLatestCinema3DAction(null);
     window.history.pushState({}, '', window.location.pathname);
   };
 
@@ -1883,7 +1988,7 @@ export default function App() {
   }, []);
 
   // Switch tab inside Video Watch room sidebar and reset unread
-  const handleSelectTab = (tab: 'chat' | 'playlist' | 'participants') => {
+  const handleSelectTab = (tab: 'chat' | 'playlist' | 'participants' | 'cinema3d') => {
     setActiveTab(tab);
     if (tab === 'chat') {
       setUnreadChatCount(0);
@@ -2256,9 +2361,151 @@ export default function App() {
     socketRef.current?.emit('host:transfer_host', { newHostUserId });
   }, []);
 
+  // Clean lifecycle sync for entering/leaving the active 3D Cinema Room
+  useEffect(() => {
+    if (!is3DCinemaOpen || !cinema3dRoom) return;
+    const savedAvatar = loadCinema3DAvatar();
+    setCinema3dRoomFull(null);
+    if (isConnected && socketRef.current?.connected) {
+      socketRef.current.emit('cinema3d:join', { avatar: savedAvatar });
+    }
+    return () => {
+      if (socketRef.current?.connected) {
+        socketRef.current.emit('cinema3d:leave');
+      }
+      setLatestCinema3DAction(null);
+      setCinema3dRoomFull(null);
+    };
+  }, [is3DCinemaOpen, isConnected, roomId, socketId, cinema3dRoom?.createdAt, cinema3dRoom?.roomType]);
+
+  const handleToggle3DMode = useCallback(() => {
+    setActiveTab((prev) => (prev === 'cinema3d' ? 'chat' : 'cinema3d'));
+  }, []);
+
+  const handleJoin3DRoomFromChat = useCallback(() => {
+    setActiveTab('cinema3d');
+  }, []);
+
+  const handleCinema3DCreateRoom = useCallback(
+    (roomType: Cinema3DRoomType, theme: Cinema3DTheme) => {
+      setCinema3dRoomFull(null);
+      socketRef.current?.emit('cinema3d:create_room', { roomType, theme });
+    },
+    []
+  );
+
+  const handleCinema3DCloseRoom = useCallback(() => {
+    socketRef.current?.emit('cinema3d:close_room');
+    setCinema3dRoom(null);
+    setCinema3dParticipants({});
+    setCinema3dRoomFull(null);
+    setLatestCinema3DAction(null);
+  }, []);
+
+  const handleCinema3DSetTheme = useCallback((theme: Cinema3DTheme) => {
+    socketRef.current?.emit('cinema3d:set_theme', { theme });
+  }, []);
+
+  const handleCinema3DSetPose = useCallback(
+    (pose: Cinema3DPoseId) => {
+      const selfId = socketId || socketRef.current?.id || '';
+      if (selfId) {
+        setCinema3dParticipants((prev) => {
+          const existing = prev[selfId];
+          if (!existing) return prev;
+          return { ...prev, [selfId]: { ...existing, pose } };
+        });
+      }
+      socketRef.current?.emit('cinema3d:set_pose', { pose });
+    },
+    [socketId]
+  );
+
+  const handleCinema3DSelectSeat = useCallback(
+    (seatIndex: number) => {
+      if (!cinema3dRoomRef.current || cinema3dRoomFullRef.current) return;
+      const selfId = socketId || socketRef.current?.id || '';
+      if (selfId) {
+        setCinema3dParticipants((prev) => {
+          const existing = prev[selfId];
+          if (!existing) return prev;
+          return {
+            ...prev,
+            [selfId]: { ...existing, seatIndex },
+          };
+        });
+      }
+      socketRef.current?.emit('cinema3d:select_seat', { seatIndex });
+    },
+    [socketId]
+  );
+
+  const handleCinema3DUpdateAvatar = useCallback(
+    (avatar: Cinema3DAvatarConfig) => {
+      const selfId = socketId || socketRef.current?.id || '';
+      if (selfId) {
+        setCinema3dParticipants((prev) => {
+          const existing = prev[selfId];
+          if (!existing) return prev;
+          return {
+            ...prev,
+            [selfId]: { ...existing, avatar },
+          };
+        });
+      }
+      if (cinema3dRoomRef.current) {
+        socketRef.current?.emit('cinema3d:update_avatar', { avatar });
+      }
+    },
+    [socketId]
+  );
+
+  const handleCinema3DHeadLook = useCallback((yaw: number, pitch: number) => {
+    socketRef.current?.emit('cinema3d:head_look', { yaw, pitch });
+  }, []);
+
+  const handleCinema3DTriggerAction = useCallback(
+    (action: Cinema3DActionId, targetUserId?: string) => {
+      socketRef.current?.emit('cinema3d:action', { action, targetUserId });
+    },
+    []
+  );
+
+  const handleCinema3DTogglePlay = useCallback(() => {
+    if (!videoElement) return;
+    const t = videoElement.currentTime || 0;
+    if (roomState?.playbackState.isPlaying) {
+      socketRef.current?.emit('host:pause', { currentTime: t });
+    } else {
+      socketRef.current?.emit('host:play', { currentTime: t });
+    }
+  }, [videoElement, roomState?.playbackState.isPlaying]);
+
   const handleSendMessage = useCallback(
     (text: string, replyTo?: ChatReplyRef, stickerId?: string) => {
       socketRef.current?.emit('chat:send', { text, replyTo, stickerId });
+
+      // Trigger 3D avatar action automatically from chat keywords while in active 3D room
+      if (is3DCinemaOpenRef.current && cinema3dRoomRef.current && text) {
+        const detected = detectCinema3DActionFromText(text);
+        if (detected) {
+          let targetUserId: string | undefined;
+          const selfId = socketRef.current?.id || '';
+          const map = cinema3dParticipantsRef.current;
+          const rt = cinema3dRoomRef.current.roomType;
+          if (replyTo?.userId && replyTo.userId !== selfId && map[replyTo.userId]) {
+            targetUserId = replyTo.userId;
+          } else if (detected === 'kiss' || detected === 'hug') {
+            const me = map[selfId];
+            const others = Object.values(map).filter((p) => p.userId !== selfId);
+            if (me && others.length > 0) {
+              const neighbor = others.find((p) => isSameRowNeighbor(me.seatIndex, p.seatIndex, rt));
+              targetUserId = (neighbor || others[0]).userId;
+            }
+          }
+          socketRef.current?.emit('cinema3d:action', { action: detected, targetUserId });
+        }
+      }
     },
     []
   );
@@ -2464,6 +2711,22 @@ export default function App() {
           {userCount}
         </span>
       </button>
+
+      <button
+        onClick={() => handleSelectTab('cinema3d')}
+        className={`relative py-1.5 px-2.5 text-xs font-semibold rounded-lg flex items-center justify-center gap-1 transition cursor-pointer shrink-0 ${
+          activeTab === 'cinema3d'
+            ? 'bg-fuchsia-600 text-white shadow'
+            : 'text-fuchsia-300 hover:text-white hover:bg-neutral-800'
+        }`}
+        title={cinema3dRoom ? `3D: ${getCinema3DRoomMeta(cinema3dRoom.roomType).shortName}` : '3D-комнаты'}
+      >
+        <Box className="w-3.5 h-3.5" />
+        <span>3D</span>
+        {cinema3dRoom && activeTab !== 'cinema3d' && (
+          <span className="absolute top-0.5 right-0.5 w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+        )}
+      </button>
     </div>
   );
 
@@ -2482,6 +2745,7 @@ export default function App() {
           isHost={isHost}
           isKeyboardOpen={isKeyboardOpen}
           showQuickEmojis={showQuickEmojis}
+          inlineMediaTrayEnabled={inlineMediaTrayEnabled}
           typingNicknames={Object.values(typingUsers)}
           roomUploadProgress={roomUploadProgress}
           pinnedMessage={roomState?.pinnedMessage || null}
@@ -2496,6 +2760,8 @@ export default function App() {
           onLocalMediaMessageSent={handleLocalMediaMessageSent}
           onSetUserPrefix={handleSetUserPrefix}
           onOpenMechanics={handleOpenMechanics}
+          onJoin3DRoom={handleJoin3DRoomFromChat}
+          active3DRoomType={cinema3dRoom?.roomType ?? null}
         />
       </div>
 
@@ -2644,9 +2910,12 @@ export default function App() {
         onToggleAmbilight={setAmbilightEnabled}
         showQuickEmojis={showQuickEmojis}
         onToggleShowQuickEmojis={setShowQuickEmojis}
+        inlineMediaTrayEnabled={inlineMediaTrayEnabled}
+        onToggleInlineMediaTray={setInlineMediaTrayEnabled}
         showVideoTabsInNavbar={isPortraitMode}
         activeVideoTab={activeTab}
         onSelectVideoTab={handleSelectTab}
+        hasActive3DRoom={Boolean(cinema3dRoom)}
         unreadVideoChatCount={unreadChatCount}
         activeBetaTab={betaSideTab}
         onSelectBetaTab={(tab) => {
@@ -2743,26 +3012,30 @@ export default function App() {
           className={
             activeAppTab !== 'video'
               ? 'hidden'
-              : isPortraitMode
+              : is3DCinemaOpen || isPortraitMode
               ? 'flex-1 flex flex-col min-h-0 overflow-hidden'
               : 'flex-1 flex flex-row overflow-hidden py-2 md:py-3 pl-[max(0.5rem,var(--safe-left))] pr-[max(0.5rem,var(--safe-right))] md:pl-[max(0.75rem,var(--safe-left))] md:pr-[max(0.75rem,var(--safe-right))] gap-3 w-full min-h-0'
           }
         >
-        {/* Video Player Stage (always first child so VideoPlayer never unmounts) */}
+        {/* Video Player Stage (kept mounted offscreen in 3D tab so VideoTexture keeps decoding) */}
         <section
           className={
-            isPortraitMode
-              ? `w-full bg-black overflow-hidden transition-[height] duration-150 ${
+            is3DCinemaOpen
+              ? 'fixed -left-[9999px] top-0 w-[320px] h-[180px] opacity-0 pointer-events-none overflow-hidden'
+              : isPortraitMode
+              ? `relative w-full bg-black overflow-hidden transition-[height] duration-150 ${
                   isTypingInPortraitChat
                     ? 'flex-1 min-h-0'
                     : isPortraitVideoCollapsed
                     ? 'shrink-0 h-0'
                     : 'shrink-0'
                 }`
-              : 'flex-1 min-w-0 h-full flex items-center justify-center overflow-hidden'
+              : 'relative flex-1 min-w-0 h-full flex items-center justify-center overflow-hidden'
           }
           style={
-            isPortraitMode
+            is3DCinemaOpen
+              ? undefined
+              : isPortraitMode
               ? isTypingInPortraitChat
                 ? undefined
                 : isPortraitVideoCollapsed
@@ -2771,77 +3044,127 @@ export default function App() {
               : undefined
           }
         >
-          <VideoPlayer
-            currentTrack={currentTrack}
-            playlist={roomState?.playlist ?? EMPTY_PLAYLIST}
-            currentTrackIndex={roomState?.currentTrackIndex || 0}
-            isHost={isHost}
-            clockOffsetMs={clockOffsetMs}
-            localFileUrl={currentTrack ? localTrackUrls[currentTrack.id] : undefined}
-            localFileMismatch={currentTrack ? localTrackMismatches[currentTrack.id] : undefined}
-            p2pEnabled={p2pEnabled}
-            onToggleP2P={handleToggleP2P}
-            p2pDownload={currentTrack ? p2pDownloads[currentTrack.id] : undefined}
-            p2pSeedersCount={
-              currentTrack
-                ? Object.values(roomState?.users ?? EMPTY_USERS).filter(
-                    (u) => u.id !== socketId && Boolean(u.p2pSeedTrackIds?.includes(currentTrack.id))
-                  ).length
-                : 0
-            }
-            playbackState={roomState?.playbackState ?? DEFAULT_PLAYBACK_STATE}
-            bufferingUsers={bufferingUsers}
-            danmakuItems={danmakuItems}
-            floatingEmojis={floatingEmojis}
-            isTheaterMode={isPortraitMode ? undefined : isTheaterMode}
-            ambilightEnabled={ambilightEnabled}
-            videoDrawEnabled={videoDrawEnabled}
-            videoDrawColor={videoDrawColor}
-            users={roomState?.users ?? EMPTY_USERS}
-            currentUserId={socketId}
-            onPlay={handlePlay}
-            onPause={handlePause}
-            onSeek={handleSeek}
-            onForcePlay={handleForcePlay}
-            onBufferingStart={handleBufferingStart}
-            onBufferingEnd={handleBufferingEnd}
-            onTrackEnded={handleTrackEnded}
-            onProgressReport={handleProgressReport}
-            onTriggerUpload={() => setActiveTab('playlist')}
-            onPickLocalFileForCurrentTrack={
-              currentTrack ? () => handlePickLocalFileForTrack(currentTrack.id) : undefined
-            }
-            onPickLocalFolder={handlePickLocalFolder}
-            onPickLocalFiles={handlePickLocalFiles}
-            onStartP2PDownload={
-              currentTrack
-                ? () => {
-                    autoStartedP2PIdsRef.current.add(currentTrack.id);
-                    startP2PDownload(currentTrack);
-                  }
-                : undefined
-            }
-            onTogglePauseP2PDownload={
-              currentTrack ? () => togglePauseP2PDownload(currentTrack.id) : undefined
-            }
-            onCancelP2PDownload={
-              currentTrack
-                ? () => {
-                    autoStartedP2PIdsRef.current.add(currentTrack.id);
-                    cancelP2PDownload(currentTrack.id);
-                  }
-                : undefined
-            }
-            onEmitDrawPoints={handleEmitDrawPoints}
-            subscribeRemoteDraw={subscribeRemoteDraw}
-            onDisableVideoDraw={() => setVideoDrawEnabled(false)}
-            onToggleTheater={isPortraitMode ? undefined : () => setIsTheaterMode((prev) => !prev)}
-            onOpenParticipants={() => handleSelectTab('participants')}
-          />
+          <div className="w-full h-full flex items-center justify-center">
+            <VideoPlayer
+              currentTrack={currentTrack}
+              playlist={roomState?.playlist ?? EMPTY_PLAYLIST}
+              currentTrackIndex={roomState?.currentTrackIndex || 0}
+              isHost={isHost}
+              clockOffsetMs={clockOffsetMs}
+              localFileUrl={currentTrack ? localTrackUrls[currentTrack.id] : undefined}
+              localFileMismatch={currentTrack ? localTrackMismatches[currentTrack.id] : undefined}
+              p2pEnabled={p2pEnabled}
+              onToggleP2P={handleToggleP2P}
+              p2pDownload={currentTrack ? p2pDownloads[currentTrack.id] : undefined}
+              p2pSeedersCount={
+                currentTrack
+                  ? Object.values(roomState?.users ?? EMPTY_USERS).filter(
+                      (u) => u.id !== socketId && Boolean(u.p2pSeedTrackIds?.includes(currentTrack.id))
+                    ).length
+                  : 0
+              }
+              playbackState={roomState?.playbackState ?? DEFAULT_PLAYBACK_STATE}
+              bufferingUsers={bufferingUsers}
+              danmakuItems={danmakuItems}
+              floatingEmojis={floatingEmojis}
+              isTheaterMode={isPortraitMode ? undefined : isTheaterMode}
+              ambilightEnabled={ambilightEnabled}
+              videoDrawEnabled={videoDrawEnabled}
+              videoDrawColor={videoDrawColor}
+              users={roomState?.users ?? EMPTY_USERS}
+              currentUserId={socketId}
+              onPlay={handlePlay}
+              onPause={handlePause}
+              onSeek={handleSeek}
+              onForcePlay={handleForcePlay}
+              onBufferingStart={handleBufferingStart}
+              onBufferingEnd={handleBufferingEnd}
+              onTrackEnded={handleTrackEnded}
+              onProgressReport={handleProgressReport}
+              onTriggerUpload={() => setActiveTab('playlist')}
+              onPickLocalFileForCurrentTrack={
+                currentTrack ? () => handlePickLocalFileForTrack(currentTrack.id) : undefined
+              }
+              onPickLocalFolder={handlePickLocalFolder}
+              onPickLocalFiles={handlePickLocalFiles}
+              onStartP2PDownload={
+                currentTrack
+                  ? () => {
+                      autoStartedP2PIdsRef.current.add(currentTrack.id);
+                      startP2PDownload(currentTrack);
+                    }
+                  : undefined
+              }
+              onTogglePauseP2PDownload={
+                currentTrack ? () => togglePauseP2PDownload(currentTrack.id) : undefined
+              }
+              onCancelP2PDownload={
+                currentTrack
+                  ? () => {
+                      autoStartedP2PIdsRef.current.add(currentTrack.id);
+                      cancelP2PDownload(currentTrack.id);
+                    }
+                  : undefined
+              }
+              onEmitDrawPoints={handleEmitDrawPoints}
+              subscribeRemoteDraw={subscribeRemoteDraw}
+              onDisableVideoDraw={() => setVideoDrawEnabled(false)}
+              onToggleTheater={isPortraitMode ? undefined : () => setIsTheaterMode((prev) => !prev)}
+              onOpenParticipants={() => handleSelectTab('participants')}
+              onVideoElementChange={setVideoElement}
+              is3DMode={is3DCinemaOpen}
+              onToggle3DMode={handleToggle3DMode}
+            />
+          </div>
         </section>
 
-        {/* Minimal portrait drag handle strip */}
-        {isPortraitMode && !isKeyboardOpen && (
+        {/* Dedicated full-screen 3D Cinema Room tab (replaces video, drag handle, and ordinary chat!) */}
+        {is3DCinemaOpen && (
+          <div className="flex-1 min-w-0 min-h-0 w-full h-full relative z-0">
+            <React.Suspense
+              fallback={
+                <div className="w-full h-full flex flex-col items-center justify-center bg-[#050814] text-neutral-300 gap-2 text-xs">
+                  <Loader2 className="w-6 h-6 animate-spin text-fuchsia-400" />
+                  <span>Загрузка 3D-кинозала...</span>
+                </div>
+              }
+            >
+              <LazyCinema3DRoom
+                cinema3dRoom={cinema3dRoom}
+                isRoomFull={cinema3dRoomFull}
+                currentUserId={socketId}
+                users={roomState?.users ?? EMPTY_USERS}
+                messages={messages}
+                participants={cinema3dParticipants}
+                latestActionEvent={latestCinema3DAction}
+                videoElement={videoElement}
+                isLocalVideoActive={Boolean(
+                  currentTrack &&
+                    (currentTrack.sourceMode === 'local' ||
+                      currentTrack.sourceMode === 'p2p' ||
+                      localTrackUrls[currentTrack.id])
+                )}
+                currentTrack={currentTrack}
+                isHost={isHost}
+                isPlaying={Boolean(roomState?.playbackState.isPlaying)}
+                onTogglePlay={handleCinema3DTogglePlay}
+                onClose={handleToggle3DMode}
+                onCreateRoom={handleCinema3DCreateRoom}
+                onCloseRoom={handleCinema3DCloseRoom}
+                onSetTheme={handleCinema3DSetTheme}
+                onSetPose={handleCinema3DSetPose}
+                onSelectSeat={handleCinema3DSelectSeat}
+                onUpdateAvatar={handleCinema3DUpdateAvatar}
+                onHeadLook={handleCinema3DHeadLook}
+                onTriggerAction={handleCinema3DTriggerAction}
+                onSendMessage={handleSendMessage}
+              />
+            </React.Suspense>
+          </div>
+        )}
+
+        {/* Minimal portrait drag handle strip (hidden in 3D tab) */}
+        {!is3DCinemaOpen && isPortraitMode && !isKeyboardOpen && (
           <div
             onPointerDown={() => {
               isResizingChatRef.current = true;
@@ -2869,10 +3192,12 @@ export default function App() {
 
         {/* Portrait tab navigation moved to top Navbar as icon-only buttons */}
 
-        {/* Sidebar / Bottom Chat+Playlist+Participants Container (never unmounted) */}
+        {/* Sidebar / Bottom Chat+Playlist+Participants Container (hidden completely in 3D tab!) */}
         <aside
           className={
-            isPortraitMode
+            is3DCinemaOpen
+              ? 'hidden'
+              : isPortraitMode
               ? isTypingInPortraitChat
                 ? 'shrink-0 p-1.5 flex flex-col'
                 : 'flex-1 min-h-0 p-1.5 flex flex-col overflow-hidden'
@@ -2915,6 +3240,7 @@ export default function App() {
             onDismissIncoming={dismissGlobalP2PIncoming}
             onDismissOutgoing={dismissGlobalP2POutgoing}
             onOpenQrInvite={(code) => handleOpenQrInvite('chat', code)}
+            inlineMediaTrayEnabled={inlineMediaTrayEnabled}
           />
         ) : (
           InlineNicknameCard

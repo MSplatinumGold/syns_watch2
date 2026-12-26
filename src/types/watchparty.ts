@@ -1,3 +1,14 @@
+import type {
+  Cinema3DActionEvent,
+  Cinema3DActionId,
+  Cinema3DAvatarConfig,
+  Cinema3DParticipant,
+  Cinema3DPoseId,
+  Cinema3DRoomSession,
+  Cinema3DRoomType,
+  Cinema3DTheme,
+} from './cinema3d.ts';
+
 export type VoiceMode = 'text' | 'voice';
 export type AppRoomTab = 'video' | 'chat' | 'beta';
 export type NetworkConnectionMode = 'host' | 'lan';
@@ -216,6 +227,7 @@ export interface RoomState {
   activeUpload?: RoomUploadProgress | null;
   readyCheck?: ReadyCheckState | null;
   pinnedMessage?: PinnedChatMessage | null;
+  cinema3dRoom?: Cinema3DRoomSession | null;
   emptyTimeoutId?: NodeJS.Timeout | null;
 }
 
@@ -240,6 +252,15 @@ export interface ChatReplyRef {
   isSticker?: boolean;
 }
 
+export interface Cinema3DInvitePayload {
+  roomType: Cinema3DRoomType;
+  roomName: string;
+  roomEmoji: string;
+  theme: Cinema3DTheme;
+  maxSeats: number;
+  createdByNickname: string;
+}
+
 export interface ChatMessage {
   id: string;
   userId: string;
@@ -253,6 +274,7 @@ export interface ChatMessage {
   stickerId?: string;
   stickerUrl?: string;
   replyTo?: ChatReplyRef;
+  cinema3dInvite?: Cinema3DInvitePayload;
 }
 
 export interface DanmakuItem extends ChatMessage {
@@ -364,6 +386,16 @@ export interface ClientToServerEvents {
   'upload:clear': (payload: { fileId: string }) => void;
   'voice:state': (payload: { mode: VoiceMode; isMicOn: boolean; isSpeaking: boolean }) => void;
   'voice:signal': (payload: VoiceSignalPayload & { targetUserId: string }) => void;
+  'cinema3d:create_room': (payload: { roomType: Cinema3DRoomType; theme?: Cinema3DTheme }) => void;
+  'cinema3d:close_room': () => void;
+  'cinema3d:set_theme': (payload: { theme: Cinema3DTheme }) => void;
+  'cinema3d:join': (payload?: { avatar?: Cinema3DAvatarConfig }) => void;
+  'cinema3d:leave': () => void;
+  'cinema3d:select_seat': (payload: { seatIndex: number }) => void;
+  'cinema3d:set_pose': (payload: { pose: Cinema3DPoseId }) => void;
+  'cinema3d:update_avatar': (payload: { avatar: Cinema3DAvatarConfig }) => void;
+  'cinema3d:head_look': (payload: { yaw: number; pitch: number }) => void;
+  'cinema3d:action': (payload: { action: Cinema3DActionId; targetUserId?: string }) => void;
 }
 
 export interface ServerToClientEvents {
@@ -373,6 +405,20 @@ export interface ServerToClientEvents {
     globalChatHistory: ChatMessage[];
   }) => void;
   'app:users_updated': (payload: { users: AppUserPresence[] }) => void;
+  'app:version': (manifest: {
+    version: string;
+    versionCode: number;
+    minSupportedVersion: string;
+    channel: string;
+    notes: string;
+    updatedAt: string;
+    webBundleUrl?: string;
+    webBundleSha256?: string;
+    apkVersionCode?: number;
+    apkUrl?: string;
+    apkSha256?: string;
+    source?: 'local' | 'github' | 'manifest';
+  }) => void;
   'chat_room:joined': (payload: {
     roomKey: string;
     code: string | null;
@@ -447,5 +493,18 @@ export interface ServerToClientEvents {
   'voice:signal': (payload: VoiceSignalPayload & { fromUserId: string }) => void;
   'room:closed': (payload: { reason: string }) => void;
   'error:notification': (payload: { message: string }) => void;
+  'cinema3d:room_updated': (payload: {
+    room: Cinema3DRoomSession | null;
+    participants: Record<string, Cinema3DParticipant>;
+  }) => void;
+  'cinema3d:state': (payload: {
+    room: Cinema3DRoomSession | null;
+    participants: Record<string, Cinema3DParticipant>;
+  }) => void;
+  'cinema3d:room_full': (payload: { roomType: Cinema3DRoomType; maxSeats: number }) => void;
+  'cinema3d:participant_updated': (payload: { userId: string; participant: Cinema3DParticipant }) => void;
+  'cinema3d:participant_left': (payload: { userId: string }) => void;
+  'cinema3d:head_look': (payload: { userId: string; yaw: number; pitch: number }) => void;
+  'cinema3d:action_event': (event: Cinema3DActionEvent) => void;
 }
 
