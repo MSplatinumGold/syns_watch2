@@ -196,6 +196,7 @@ export default function App() {
   const cinema3dParticipantsRef = useRef<Record<string, Cinema3DParticipant>>({});
   cinema3dParticipantsRef.current = cinema3dParticipants;
   const [latestCinema3DAction, setLatestCinema3DAction] = useState<Cinema3DActionEvent | null>(null);
+  const cinema3dCreateAckTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [videoElement, setVideoElement] = useState<HTMLVideoElement | null>(null);
   const [localTrackUrls, setLocalTrackUrls] = useState<Record<string, string>>({});
   const [localTrackMismatches, setLocalTrackMismatches] = useState<Record<string, string>>({});
@@ -1452,16 +1453,30 @@ export default function App() {
 
     // 3D Cinema Room state & real-time events
     socket.on('cinema3d:room_updated', ({ room, participants }) => {
+      if (cinema3dCreateAckTimerRef.current) {
+        clearTimeout(cinema3dCreateAckTimerRef.current);
+        cinema3dCreateAckTimerRef.current = null;
+      }
       setCinema3dRoom(room ?? null);
       setCinema3dParticipants(participants || {});
       setCinema3dRoomFull(null);
-      if (!room) setLatestCinema3DAction(null);
+      if (!room) {
+        setLatestCinema3DAction(null);
+      } else if (
+        is3DCinemaOpenRef.current &&
+        Object.keys(participants || {}).length === 0
+      ) {
+        // Server just reset/created the room while we are in the 3D tab -> join immediately
+        socket.emit('cinema3d:join', { avatar: loadCinema3DAvatar() });
+      }
     });
 
-    socket.on('cinema3d:state', ({ room, participants }) => {
-      setCinema3dRoom(room ?? null);
-      setCinema3dParticipants(participants || {});
-      if (!room) setCinema3dRoomFull(null);
+    socket.on('cinema3d:state', (payload) => {
+      if (payload && 'room' in payload) {
+        setCinema3dRoom(payload.room ?? null);
+        if (!payload.room) setCinema3dRoomFull(null);
+      }
+      setCinema3dParticipants(payload?.participants || {});
     });
 
     socket.on('cinema3d:room_full', ({ roomType, maxSeats }) => {
@@ -1612,6 +1627,10 @@ export default function App() {
       if (ytCreateTimerRef.current) {
         clearTimeout(ytCreateTimerRef.current);
         ytCreateTimerRef.current = null;
+      }
+      if (cinema3dCreateAckTimerRef.current) {
+        clearTimeout(cinema3dCreateAckTimerRef.current);
+        cinema3dCreateAckTimerRef.current = null;
       }
       setIsCreatingYtRoom(false);
       pingTimeouts.forEach(clearTimeout);
@@ -2376,7 +2395,7 @@ export default function App() {
       setLatestCinema3DAction(null);
       setCinema3dRoomFull(null);
     };
-  }, [is3DCinemaOpen, isConnected, roomId, socketId, cinema3dRoom?.createdAt, cinema3dRoom?.roomType]);
+  }, [is3DCinemaOpen, isConnected, roomId, socketId, cinema3dRoom?.roomType]);
 
   const handleToggle3DMode = useCallback(() => {
     setActiveTab((prev) => (prev === 'cinema3d' ? 'chat' : 'cinema3d'));
@@ -2388,13 +2407,57 @@ export default function App() {
 
   const handleCinema3DCreateRoom = useCallback(
     (roomType: Cinema3DRoomType, theme: Cinema3DTheme) => {
+      const selfId = socketId || socketRef.current?.id || 'local_self';
+      const defaultSeat = roomType === 'cinema' ? 24 : 0;
+      const savedAvatar = loadCinema3DAvatar();
+      const optimisticSession: Cinema3DRoomSession = {
+        roomType,
+        theme,
+        createdBy: selfId,
+        createdByNickname: nicknameRef.current || 'Вы',
+        createdAt: Date.now(),
+      };
+
       setCinema3dRoomFull(null);
-      socketRef.current?.emit('cinema3d:create_room', { roomType, theme });
+      setCinema3dRoom(optimisticSession);
+      setCinema3dParticipants({
+        [selfId]: {
+          userId: selfId,
+          seatIndex: defaultSeat,
+          avatar: savedAvatar,
+          headYaw: 0,
+          headPitch: 0,
+          pose: roomType === 'cabin' ? 'sit_chill' : undefined,
+        },
+      });
+
+      if (cinema3dCreateAckTimerRef.current) {
+        clearTimeout(cinema3dCreateAckTimerRef.current);
+        cinema3dCreateAckTimerRef.current = null;
+      }
+
+      const sock = socketRef.current;
+      if (sock?.connected) {
+        sock.emit('cinema3d:create_room', { roomType, theme });
+        cinema3dCreateAckTimerRef.current = setTimeout(() => {
+          cinema3dCreateAckTimerRef.current = null;
+          showAppNotice(
+            '3D-комната открыта локально. Чтобы отправлять приглашение в чат и синхронизировать её, обновите сервер.',
+            'info'
+          );
+        }, 1600);
+      } else {
+        showAppNotice('Нет связи с сервером — 3D-комната открыта локально.', 'info');
+      }
     },
-    []
+    [socketId, showAppNotice]
   );
 
   const handleCinema3DCloseRoom = useCallback(() => {
+    if (cinema3dCreateAckTimerRef.current) {
+      clearTimeout(cinema3dCreateAckTimerRef.current);
+      cinema3dCreateAckTimerRef.current = null;
+    }
     socketRef.current?.emit('cinema3d:close_room');
     setCinema3dRoom(null);
     setCinema3dParticipants({});
@@ -2403,19 +2466,23 @@ export default function App() {
   }, []);
 
   const handleCinema3DSetTheme = useCallback((theme: Cinema3DTheme) => {
+    setCinema3dRoom((prev) => (prev ? { ...prev, theme } : prev));
     socketRef.current?.emit('cinema3d:set_theme', { theme });
   }, []);
 
   const handleCinema3DSetPose = useCallback(
     (pose: Cinema3DPoseId) => {
-      const selfId = socketId || socketRef.current?.id || '';
-      if (selfId) {
-        setCinema3dParticipants((prev) => {
-          const existing = prev[selfId];
-          if (!existing) return prev;
-          return { ...prev, [selfId]: { ...existing, pose } };
-        });
-      }
+      const selfId = socketId || socketRef.current?.id || 'local_self';
+      setCinema3dParticipants((prev) => {
+        const existing = prev[selfId] || {
+          userId: selfId,
+          seatIndex: 0,
+          avatar: loadCinema3DAvatar(),
+          headYaw: 0,
+          headPitch: 0,
+        };
+        return { ...prev, [selfId]: { ...existing, pose } };
+      });
       socketRef.current?.emit('cinema3d:set_pose', { pose });
     },
     [socketId]
@@ -2424,17 +2491,21 @@ export default function App() {
   const handleCinema3DSelectSeat = useCallback(
     (seatIndex: number) => {
       if (!cinema3dRoomRef.current || cinema3dRoomFullRef.current) return;
-      const selfId = socketId || socketRef.current?.id || '';
-      if (selfId) {
-        setCinema3dParticipants((prev) => {
-          const existing = prev[selfId];
-          if (!existing) return prev;
-          return {
-            ...prev,
-            [selfId]: { ...existing, seatIndex },
-          };
-        });
-      }
+      const selfId = socketId || socketRef.current?.id || 'local_self';
+      setCinema3dParticipants((prev) => {
+        const existing = prev[selfId] || {
+          userId: selfId,
+          seatIndex,
+          avatar: loadCinema3DAvatar(),
+          headYaw: 0,
+          headPitch: 0,
+          pose: cinema3dRoomRef.current?.roomType === 'cabin' ? 'sit_chill' : undefined,
+        };
+        return {
+          ...prev,
+          [selfId]: { ...existing, seatIndex },
+        };
+      });
       socketRef.current?.emit('cinema3d:select_seat', { seatIndex });
     },
     [socketId]
@@ -2442,17 +2513,22 @@ export default function App() {
 
   const handleCinema3DUpdateAvatar = useCallback(
     (avatar: Cinema3DAvatarConfig) => {
-      const selfId = socketId || socketRef.current?.id || '';
-      if (selfId) {
-        setCinema3dParticipants((prev) => {
-          const existing = prev[selfId];
-          if (!existing) return prev;
-          return {
-            ...prev,
-            [selfId]: { ...existing, avatar },
-          };
-        });
-      }
+      const selfId = socketId || socketRef.current?.id || 'local_self';
+      const defaultSeat = cinema3dRoomRef.current?.roomType === 'cinema' ? 24 : 0;
+      setCinema3dParticipants((prev) => {
+        const existing = prev[selfId] || {
+          userId: selfId,
+          seatIndex: defaultSeat,
+          avatar,
+          headYaw: 0,
+          headPitch: 0,
+          pose: cinema3dRoomRef.current?.roomType === 'cabin' ? 'sit_chill' : undefined,
+        };
+        return {
+          ...prev,
+          [selfId]: { ...existing, avatar },
+        };
+      });
       if (cinema3dRoomRef.current) {
         socketRef.current?.emit('cinema3d:update_avatar', { avatar });
       }

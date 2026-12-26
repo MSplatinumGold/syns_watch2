@@ -168,7 +168,7 @@ export const Cinema3DRoom: React.FC<Cinema3DRoomProps> = (props) => {
 
   return (
     <Cinema3DSceneInner
-      key={`${cinema3dRoom.roomType}:${cinema3dRoom.createdAt}`}
+      key={cinema3dRoom.roomType}
       {...props}
       activeRoom={cinema3dRoom}
       onOpenRoomSwitcher={() => setShowHostSwitch(true)}
@@ -241,12 +241,7 @@ const Cinema3DSceneInner: React.FC<Cinema3DSceneInnerProps> = ({
   const effectiveUserId = currentUserId || 'local_self';
   const effectiveParticipants = useMemo<Record<string, Cinema3DParticipant>>(() => {
     const existingSelf = participants[effectiveUserId];
-    if (existingSelf) {
-      if (localPoseOverride && existingSelf.pose !== localPoseOverride) {
-        return participants;
-      }
-      return participants;
-    }
+    if (existingSelf) return participants;
     return {
       ...participants,
       [effectiveUserId]: {
